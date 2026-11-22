@@ -405,6 +405,40 @@ items.
   result (and `now`) into `_next_cut_clip` instead of re-scanning. Watch item;
   only act if a large-project profile shows it. Affected: `ui/main_window.py`.
 
+### Dependency audit — 2026-11-22 (automated)
+
+Checked every manifest (`desktop/pyproject.toml`, `desktop/requirements-release.txt`)
+against PyPI latest and 2026 advisory data. **No known CVE affects any pinned
+runtime dependency at its current version**, so nothing is live-exploitable today.
+The actionable items are security-hardening of the permissive version *floors* on
+the optional `[sam]` extra, which per CLAUDE.md is not installed in the default
+venv (torch absent, SAM no-ops) — so these are precautionary, to stop a fresh
+`pip install -e ".[sam]"` from resolving a vulnerable release.
+
+- [ ] **Bump `pillow` floor (`pyproject.toml` `[sam]`) from `>=10` to `>=13`.**
+  The `>=10` floor permits Pillow 10.x–12.2, which carry multiple 2026 CVEs
+  (heap overflows in the JPEG/TIFF decoders, a command injection via file paths,
+  several DoS). Fixes land in 12.3.0 and 13.0.0; latest is 13.0.0. Highest-value
+  security item here. Verify `[sam]` install + SAM probe/segment still work after.
+- [ ] **Bump `torch` floor from `>=2.7` to `>=2.10`.** CVE-2026-24747 is an RCE via
+  a malicious checkpoint file, fixed in torch 2.10.0; the `>=2.7` floor allows
+  2.7–2.9. Low live risk (NeuroEdit loads only gated `facebook/sam-*` weights from
+  Hugging Face, a trusted source), but the floor should not permit the vulnerable
+  range. Latest is 2.15.0. `transformers>=5.6` and `torchvision>=0.22` floors are
+  already past their 2026 advisories; no change needed there.
+
+Non-security updates available (informational — refresh deliberately per the
+header note in `requirements-release.txt`, validating a build on both platforms):
+`opencv-python` 4.13.0.92 → **5.1.0.95 (major; breaking API changes possible —
+validate before adopting)**; `imageio-ffmpeg` 0.6.0 → 0.8.1; `numpy` 2.4.6 →
+2.5.5; `PySide6` 6.11.1 → 6.12.0; `pyinstaller` 6.20.0 → 6.22.3; `ruff` 0.15.22 →
+0.17.6 (dev). `pytest` 9.2.0 is current. GitHub Actions are already SHA-pinned at
+current major tags (checkout/setup-python/upload-artifact v4–v5, action-gh-release
+v2). Note: the configured output path
+`/Users/alangordillo/Documents/Claude/Code/video editing app/TODO.md` is a local
+macOS path not reachable from the cloud session; this entry was written to the
+repo's own `TODO.md` instead.
+
 ## P0 — Unblock and ship the current alpha
 
 - [x] Fix the dev environment — Python 3.13 reinstalled 2026-06-10; venv
