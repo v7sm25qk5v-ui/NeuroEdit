@@ -14,6 +14,28 @@ bet and stays parked until sample data and a design pass exist.
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
+- [ ] **2026-11-23 dependency audit — raise the optional `sam` ML extra floors.**
+  The shipped/pinned release dependencies (`desktop/requirements-release.txt`:
+  imageio-ffmpeg 0.6.0, numpy 2.4.6, opencv-python 4.13.0.92, PySide6 6.11.1,
+  pyinstaller 6.20.0, pytest 9.2.0, ruff 0.15.22) are all **clean — no known
+  CVEs** — so the packaged alpha is not exposed. The gap is in the opt-in
+  `[project.optional-dependencies].sam` extra in `desktop/pyproject.toml`, which
+  uses permissive **unpinned floors with no upper bound**, letting a resolver or
+  cache pick versions with known advisories:
+  - `pillow>=10` permits 10.0.0 → **CVE-2023-4863 / CVE-2023-5129** (critical
+    WebP heap overflow, fixed 10.0.1 — this is the actively-exploited libwebp
+    zero-day), plus CVE-2024-28219 and dozens more through the 12.x/13.x line.
+    Latest safe: **13.0.0**.
+  - `torch>=2.7` permits 2.7.0 → CVE-2025-3730, CVE-2025-2953, and the
+    CVE-2025-5555x RCE/DoS cluster (fixes land across 2.7.1 / 2.8.0 / 2.9.x /
+    2.10.0). Latest: **2.15.0**.
+  - `transformers>=5.6` permits versions with CVE-2026-9856 (fixed 5.10.0);
+    CVE-2026-80047 is still unpatched upstream. Latest: **5.24.0**.
+  - `huggingface-hub`, `safetensors`, `torchvision` floors are clean.
+  Fix: raise the floors (e.g. `pillow>=13`, `torch>=2.10`, `transformers>=5.10`)
+  or pin the `sam` extra the way `requirements-release.txt` pins the core deps.
+  No shipped-product emergency — defensive hardening of the optional ML path.
+
 - [x] **Timeline reordering, wheel navigation, overlapping labels, split names,
   and playback flashes.** Fixed 2026-09-07, with drag behavior revised after
   user feedback: explicit reordering compacts the primary video storyline, and
