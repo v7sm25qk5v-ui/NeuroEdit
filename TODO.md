@@ -717,3 +717,54 @@ command-line tools.
   palette (no red) burned into the saved PNGs. Focused tests in
   `tests/test_sam_workflow.py`. UX choices grounded in research on
   Premiere/Resolve/FCP/Roto Brush/3D Slicer conventions and complaints.
+
+## Dependency Audit (2026-11-24, automation-maintained)
+
+Scheduled dependency check of `desktop/pyproject.toml` +
+`desktop/requirements-release.txt`. Source: PyPI release data + PyPI/GHSA/PYSEC
+advisories (OSV API was blocked by the egress proxy, so advisory data is from
+PyPI's per-version `vulnerabilities` feed). GitHub Actions in `.github/` are all
+commit-SHA pinned (good practice) and were not version-bumped here.
+
+### Security — action recommended (no active CVE in a pinned dep; floor hardening)
+
+The **pinned release set is clean** — none of the 7 versions in
+`requirements-release.txt` has a known advisory. The risk is in the **optional
+`[sam]` stack**, which pyproject specifies only as `>=` floors (no lockfile), so
+the floors permit installing versions with known-critical CVEs. A fresh
+`pip install -e ".[sam]"` today resolves to the safe latest, but the floors
+should be raised so a constrained/offline resolve can never land on a vulnerable
+build:
+
+- [ ] **transformers** — floor `>=5.6` permits 5.6.0, which is in the vulnerable
+  range (`<=5.8.1`) of a **remote code execution** advisory (GHSA-x9r9-c232-4q39);
+  a second RCE (GHSA-xrqw-3rrv-vx5w / PYSEC-2026-3929) is fixed in 5.10.0. Latest
+  5.24.0 is unaffected. **Raise floor to `>=5.10` (prefer `>=5.24`).**
+- [ ] **torch** — floor `>=2.7` permits 2.7.0, which has multiple DoS /
+  buffer-overflow / integer-overflow advisories (PYSEC-2025-203..209,
+  GHSA-63cw-57p8-fm3p weights_only unpickler RCE fixed in 2.10.0). Latest 2.15.0
+  is unaffected. **Raise floor to `>=2.10` (prefer `>=2.13`).**
+- [ ] **pillow** — floor `>=10` permits 10.0.0, which carries 70+ advisories
+  (ImageMath RCE, libwebp heap overflow, many decoder OOB/DoS), with waves fixed
+  through 12.2.0, 12.3.0 and 13.0.0. Latest 13.0.0 is current. **Raise floor to
+  `>=13`.**
+- [ ] **huggingface-hub** (`>=0.30`→2.4.0), **safetensors** (`>=0.5`→0.8.0),
+  **torchvision** (`>=0.22`→0.29.2) — floors are clean of advisories; bump floors
+  opportunistically when the above are raised.
+
+### Non-security version updates available (pinned build deps)
+
+All clean of CVEs; informational. Validate on both platforms before refreshing
+per the comment in `requirements-release.txt`.
+
+- [ ] **opencv-python** 4.13.0.92 → **5.1.0.95** — *major* (4→5). Review OpenCV 5
+  API/behavior changes before bumping; pyproject floor is `>=4.10`.
+- [ ] **imageio-ffmpeg** 0.6.0 → 0.8.1 (minor)
+- [ ] **numpy** 2.4.6 → 2.5.5 (minor)
+- [ ] **PySide6** 6.11.1 → 6.12.0 (minor; Qt6 — smoke-test the Metal rendering /
+  QMediaPlayer paths)
+- [ ] **pyinstaller** 6.20.0 → 6.22.3 (patch/minor)
+- [ ] **pytest** 9.2.0 → 9.2.0 — **up to date**
+- [ ] **ruff** 0.15.22 → 0.17.6 — blocked by pyproject constraint `ruff>=0.8,<0.16`.
+  Raise the upper bound to adopt (minor, lint-only).
+- [ ] **hatchling** (build backend) `>=1.25` → 1.33.0 available (floor fine).
