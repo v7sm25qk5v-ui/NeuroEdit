@@ -14,6 +14,27 @@ bet and stays parked until sample data and a design pass exist.
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
+- [ ] **2026-11-26 dependency audit — raise stale `[sam]` minimum floors (security hardening).**
+  Shipped/pinned core deps (`desktop/requirements-release.txt`) have **no known
+  advisories** and the PyInstaller build excludes the SAM stack, so there is **no
+  shipped CVE exposure**. The exposure is only theoretical: the optional
+  `[sam]` extras in `desktop/pyproject.toml` use unbounded `>=` floors with no
+  lockfile, so a *reproducible/constrained* install could resolve a vulnerable
+  version. `pip install -e ".[sam]"` today still pulls patched latest, so this is
+  **low severity** — hardening, not a fire. Recommended floor bumps:
+  - `pillow>=10` → `>=13` — 10.0.0 carries 80+ CVEs incl. **CVE-2023-4863**
+    (critical, known-exploited libWebP heap overflow; fixed 10.0.1) and a large
+    2026 wave fixed in 12.2/12.3/13.0.
+  - `transformers>=5.6` → `>=5.10` — CVE-2026-9856 fixed 5.10.0 (+ CVE-2026-80047).
+  - `torch>=2.7` → `>=2.10` — many 2025–2026 CVEs; latest fixes land through 2.13.
+  - Available updates (non-security, informational): `opencv-python` 4.13.0.92 →
+    **5.1.0.95 (major — review OpenCV 5.x breaking changes before bumping)**;
+    `numpy` 2.4.6 → 2.5.5; `PySide6` 6.11.1 → 6.12.0; `imageio-ffmpeg` 0.6.0 →
+    0.8.1; `pyinstaller` 6.20.0 → 6.22.3; `ruff` 0.15.22 → 0.17.6 (latest is
+    outside the `<0.16` constraint — bump the pin **and** the `<0.16` cap
+    together); `pytest` already current (9.2.0). Re-pin `requirements-release.txt`
+    only after validating a build on both supported platforms, per its header note.
+
 - [x] **Timeline reordering, wheel navigation, overlapping labels, split names,
   and playback flashes.** Fixed 2026-09-07, with drag behavior revised after
   user feedback: explicit reordering compacts the primary video storyline, and
