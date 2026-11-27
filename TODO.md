@@ -405,6 +405,46 @@ items.
   result (and `now`) into `_next_cut_clip` instead of re-scanning. Watch item;
   only act if a large-project profile shows it. Affected: `ui/main_window.py`.
 
+### 2026-11-27 dependency / security audit (automation run)
+
+Checked every direct dependency in `desktop/pyproject.toml` and the pinned
+`desktop/requirements-release.txt` against PyPI latest and the PyPI/OSV
+advisory feed. **No shipped or pinned dependency has a known CVE.** The only
+security item is the unpinned optional `[sam]` stack; everything else is
+routine, non-urgent version drift.
+
+- [ ] **Harden the optional `[sam]` floor constraints (security, defense-in-depth).**
+  The `[sam]` extra uses permissive `>=` floors that a resolver is allowed to
+  satisfy with long-vulnerable releases. A fresh `pip install -e ".[sam]"` today
+  resolves to the clean latest, and CI never installs `[sam]` (it uses
+  `-c requirements-release.txt -e ".[dev]"`), so there is no *active* exposure —
+  but the floors permit known-bad versions, which matters because the SAM image
+  path (Pillow) parses untrusted user media. Raise the floors so a vulnerable
+  version can never be selected:
+    - `pillow>=10` → **`pillow>=13`** — floor 10.0.0 admits 60+ CVEs incl.
+      CVE-2023-50447 (ImageMath.eval arbitrary code execution), CVE-2024-28219,
+      and the 2026 heap-overflow wave (fixed across 12.2–13.0).
+    - `torch>=2.7` → **`torch>=2.10`** (latest 2.15.0) — floor 2.7.0 admits
+      CVE-2025-2999/3000/3001 (critical) and CVE-2026-24747 (`weights_only`
+      unpickler RCE, fixed 2.10.0).
+    - `transformers>=5.6` → **`transformers>=5.10`** — floor admits CVE-2026-9856
+      (fixed 5.10.0); CVE-2026-80047 has no fix yet, so no floor fully closes it.
+    - `torchvision>=0.22`, `safetensors>=0.5`, `huggingface-hub>=0.30`: floors
+      are clean, no change required.
+  Verify: `pip install -e ".[sam]"` still resolves and SAM smoke test passes.
+
+- [ ] **Routine version refresh of the pinned release set (no security urgency).**
+  All current pins are CVE-free; bump deliberately after validating a build on
+  both platforms, per the header note in `requirements-release.txt`:
+    - `opencv-python 4.13.0.92 → 5.1.0.95` — **major** bump; validate decode /
+      frame-extraction (`sam_backend.py`, `video_probe.py`) before adopting.
+    - `PySide6 6.11.1 → 6.12.0` (minor) — smoke-test the QtMultimedia render path.
+    - `numpy 2.4.6 → 2.5.5` (minor), `imageio-ffmpeg 0.6.0 → 0.8.1` (minor),
+      `pyinstaller 6.20.0 → 6.22.3` (minor).
+    - `pytest 9.2.0` — already latest. `ruff 0.15.22` — latest is 0.17.6 but the
+      `<0.16` cap in `pyproject.toml` is intentional; lift the cap only as a
+      deliberate lint-rule migration, not as part of a security bump.
+
 ## P0 — Unblock and ship the current alpha
 
 - [x] Fix the dev environment — Python 3.13 reinstalled 2026-06-10; venv
