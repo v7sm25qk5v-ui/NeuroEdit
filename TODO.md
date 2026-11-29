@@ -14,6 +14,32 @@ bet and stays parked until sample data and a design pass exist.
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
+- [ ] **2026-11-29 dependency audit (security-prioritized).** Automated review of
+  `desktop/pyproject.toml` + `desktop/requirements-release.txt` vs PyPI latest. No
+  known CVE affects any **pinned production/build dependency** (imageio-ffmpeg,
+  numpy, opencv-python, PySide6, pyinstaller, pytest, ruff) — nothing is an
+  emergency. One **security-hardening** item worth doing:
+  - **Pillow floor is too low.** `pillow>=10` (optional `[sam]` extra) permits
+    2026-CVE-affected releases, incl. a critical JPEG-decoder heap overflow
+    (CVE-2026-112403) fixed only in **13.0.0**, plus OOB-read/DoS issues
+    (CVE-2026-25990 PSD OOB-write 8.9, CVE-2026-54058 9.1, CVE-2026-59200 PDF
+    DoS). There is no lockfile for the sam stack, so a stale-cache resolve could
+    land on a vulnerable Pillow that parses user-imported image/frame data.
+    Raise to `pillow>=13.0.0`. (transformers `>=5.6` and torch `>=2.7` floors are
+    already above their 2026-CVE fix thresholds — not exposed.)
+  - **Non-security, lower priority (validate before bumping):**
+    - opencv-python `4.13.0.92` → `5.1.0.95` — **major** (4→5), review changelog
+      for frame-extraction/codec API breaks before touching `sam_backend.py` /
+      `video_probe.py` / `media_convert.py`.
+    - ruff `>=0.8,<0.16` cap blocks latest `0.17.6`; raise cap + re-pin
+      (0.15.22 → bump) and re-run `ruff check` — expect new lint rules.
+    - Minor refreshes: imageio-ffmpeg 0.6.0→0.8.2, numpy 2.4.6→2.5.5,
+      PySide6 6.11.1→6.12.0, pyinstaller 6.20.0→6.22.3 (requires a validated
+      build on both platforms per the file's own header). pytest 9.2.0 current.
+  - GitHub Actions in `.github/workflows` are SHA-pinned (checkout, setup-python,
+    up/download-artifact, action-gh-release) — good practice; not version-checked
+    here. OSV API was proxy-blocked, so CVE data above is from web advisories.
+
 - [x] **Timeline reordering, wheel navigation, overlapping labels, split names,
   and playback flashes.** Fixed 2026-09-07, with drag behavior revised after
   user feedback: explicit reordering compacts the primary video storyline, and
