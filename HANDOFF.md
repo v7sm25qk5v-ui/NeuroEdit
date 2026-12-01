@@ -1,5 +1,22 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-01 — NeuroEdit 1.2.2 published
+
+- Published [v1.2.2](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.2)
+  from `bdf9727d11063edb6b0902fb7cb6faaf7e5c6e61`. It includes the text and label
+  resizing fix (NE-041) and startup media checks in the background (NE-042).
+- [Tagged CI](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/46726595373)
+  and [main CI](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/46726595392)
+  each passed 981 macOS tests, with two existing warnings, and passed lint. Both
+  installer builds and publication succeeded. The tagged Windows informational
+  run had 953 passes, 20 failures and eight skips. The failing test names
+  matched the previous release.
+- GitHub Latest, the Releases sidebar and README show v1.2.2. All three public
+  installer links returned HTTP 200. The v1.2.1 updater accepted both platform
+  assets in the published metadata. Installer sizes, checksums and CI evidence
+  are in `desktop/docs/releases/v1.2.2-verification.json`. Native install and
+  update execution remain open.
+
 ## 2026-12-01 — Prepared NeuroEdit 1.2.2
 
 - Cut patch release v1.2.2 from the annotation resize and startup fixes (NE-041

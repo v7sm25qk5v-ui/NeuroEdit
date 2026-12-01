@@ -1,0 +1,81 @@
+{
+  "tag": "v1.2.2",
+  "release_id": 465321306,
+  "release_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.2",
+  "published_at": "2026-12-01T19:36:29Z",
+  "verified_at": "2026-12-01T19:37:30.193122+00:00",
+  "source_commit": "bdf9727d11063edb6b0902fb7cb6faaf7e5c6e61",
+  "annotated_tag_object": "2f3e064f36ae44530b7c97d8e7230f9258967c5d",
+  "latest_tag": "v1.2.2",
+  "sidebar_verified": true,
+  "readme_and_release_notes_verified": true,
+  "tagged_workflow": {
+    "id": 46726595373,
+    "conclusion": "success",
+    "macos_passed": 981,
+    "macos_warnings": 2,
+    "macos_pytest_seconds": 218.08,
+    "jobs": {
+      "quality / Test and lint desktop app": "success",
+      "quality / Test and lint desktop app (Windows, informational)": "failure",
+      "Build macOS (.dmg)": "success",
+      "Build Windows (Setup.exe)": "success",
+      "Publish GitHub Release": "success"
+    }
+  },
+  "main_workflow": {
+    "id": 46726595392,
+    "conclusion": "success",
+    "macos_passed": 981,
+    "macos_warnings": 2,
+    "macos_pytest_seconds": 222.7
+  },
+  "windows_informational": {
+    "tagged": {
+      "passed": 953,
+      "failed": 20,
+      "skipped": 8
+    },
+    "main": {
+      "passed": 954,
+      "failed": 19,
+      "skipped": 8
+    },
+    "tagged_failure_names_match_v1.2.1": true
+  },
+  "assets": [
+    {
+      "name": "NeuroEdit-v1.2.2-macOS-unsigned.dmg",
+      "size": 131355351,
+      "state": "uploaded",
+      "digest": "sha256:ab0b238f01771f72f459c5dd173ea961e4e6e4323e65a1492b1ee2203f7497e5",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.2.2/NeuroEdit-v1.2.2-macOS-unsigned.dmg",
+      "public_head_http_status": 200
+    },
+    {
+      "name": "NeuroEdit-v1.2.2-macOS-unsigned.zip",
+      "size": 117746212,
+      "state": "uploaded",
+      "digest": "sha256:95c9b4e919453435b22586e090534ea20edcd59eb2138d73ca561031cc27a35d",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.2.2/NeuroEdit-v1.2.2-macOS-unsigned.zip",
+      "public_head_http_status": 200
+    },
+    {
+      "name": "NeuroEdit-v1.2.2-Windows-Setup.exe",
+      "size": 100453528,
+      "state": "uploaded",
+      "digest": "sha256:75bf07c495ed2c37e12a763b81c8667e94d460337162a65f9dd06ecdb05baf4b",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.2.2/NeuroEdit-v1.2.2-Windows-Setup.exe",
+      "public_head_http_status": 200
+    }
+  ],
+  "updater": {
+    "from": "v1.2.1",
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "public_metadata_parsed": true
+  },
+  "verification_scope": "Public download URLs, GitHub SHA-256 metadata and installer builds. Native install, update and restart were not executed."
+}

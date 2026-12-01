@@ -1127,7 +1127,7 @@ Text wraps to the new width and the box grows vertically as needed. Attached
 labels resize independently of their shape. Save and reopen the chosen width
 and use the same layout on the canvas and in exports.
 
-**Status 2026-12-01:** Fixed locally. Tests cover all four corners, overlapping
+**Status 2026-12-01:** Shipped in v1.2.2. Tests cover all four corners, overlapping
 handles, independent attached-label resize, project round-trip, and preview and
 export parity. Older labels retain automatic sizing until resized.
 
@@ -1142,7 +1142,7 @@ playhead source first, request its preview as soon as it is ready, and report
 unavailable sources after background checks finish. Ignore results for a
 replaced project and stop scheduling checks on close.
 
-**Status 2026-12-01:** Fixed locally for autosave and update restart. In a
+**Status 2026-12-01:** Shipped in v1.2.2 for autosave and update restart. In a
 controlled macOS offscreen run with eight probes delayed by 150 ms each, the
 window appeared in 215 ms versus 1,453 ms, and the first preview was requested
 in 375 ms versus 1,411 ms. Installed-app cold start with the user's media
