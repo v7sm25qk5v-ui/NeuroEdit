@@ -212,20 +212,23 @@ class UpdateWorkflow(QObject):
         self._executor.shutdown(wait=False, cancel_futures=True)
 
 
-def resume_after_update(window) -> None:
+def resume_after_update(window, *, defer_media: bool = False) -> bool:
     settings = QSettings("NeuroEdit", "Desktop")
     filename = settings.value(_REOPEN_KEY, "", type=str)
     if not filename:
-        return
+        return False
     settings.remove(_REOPEN_KEY)
     if Path(filename).name != "project.json":
-        return
+        return False
     try:
         store, project = ProjectStore.open(Path(filename))
         window._activate_project(store, project)
-        window._validate_loaded_project_media("Update restart")
-        window._load_active_clip()
+        if not defer_media:
+            window._validate_loaded_project_media("Update restart")
+            window._load_active_clip()
         window.refresh()
         window._update_title()
+        return True
     except Exception:
         QMessageBox.warning(window, "Reopen project", "NeuroEdit was restarted, but the last project could not be reopened. Use Open Project to locate it.")
+        return False

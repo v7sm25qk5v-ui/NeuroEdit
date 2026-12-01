@@ -38,6 +38,11 @@ def annotation_label_layout(ann: Annotation, width: float, height: float) -> Lab
     pad_y = min(6 if standalone else 5, height / 8)
     max_w = width - 2 * pad_x - 2
     max_h = height - 2 * pad_y - 2
+    box_width = ann.geometry.get("label_width")
+    if isinstance(box_width, (int, float)) and math.isfinite(box_width) and box_width > 0:
+        max_w = min(max_w, max(1.0, box_width * width - 2 * pad_x))
+    else:
+        box_width = None
     if max_w <= 0 or max_h <= 0:
         return None
 
@@ -84,7 +89,8 @@ def annotation_label_layout(ann: Annotation, width: float, height: float) -> Lab
             return None
         text_w, text_h, flags = measure(size)
 
-    box = QRectF(0, 0, text_w + 2 * pad_x, text_h + 2 * pad_y)
+    box = QRectF(0, 0, (max_w if box_width is not None else text_w) + 2 * pad_x,
+                 text_h + 2 * pad_y)
     geometry = ann.geometry
     if standalone:
         x, y = float(geometry.get("x", 0.5)) * width, float(geometry.get("y", 0.5)) * height

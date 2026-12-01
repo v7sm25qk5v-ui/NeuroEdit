@@ -114,11 +114,12 @@ def main() -> int:
 
     from neuroedit_desktop.ui.main_window import MainWindow
 
-    window = MainWindow()
+    window = MainWindow(defer_media=True)
     from neuroedit_desktop.ui.update_workflow import resume_after_update
 
-    resume_after_update(window)
+    resumed = resume_after_update(window, defer_media=True)
     window.show()
+    window._start_restored_media_check("Update restart" if resumed else "Autosave restore")
     _sweep_export_temp_in_background()
     return app.exec()
 

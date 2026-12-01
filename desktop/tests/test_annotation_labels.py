@@ -24,10 +24,12 @@ def _label(kind="rect", **fields):
     )
 
 
-@pytest.mark.parametrize("kind", ["rect", "text"])
-def test_fitted_label_inside_frame_has_matching_preview_and_export(app, tmp_path, kind):
+@pytest.mark.parametrize("kind, wrap_width", [("rect", None), ("text", None), ("text", 0.22)])
+def test_fitted_label_inside_frame_has_matching_preview_and_export(app, tmp_path, kind, wrap_width):
     w, h = 400, 200
     label = _label(kind, font_size=28)
+    if wrap_width is not None:
+        label.geometry["label_width"] = wrap_width
     project = ProjectState(annotations=[label])
     view = VideoGraphicsView(project)
     view.annotation_item.set_size(QSizeF(w, h))
@@ -105,3 +107,66 @@ def test_drag_starts_at_the_fitted_label_box(app):
     assert label.geometry["x"] == 0.93  # the shape stays in place
     after = view.annotation_item.attached_label_rect(label, w, h)
     assert after.left() == pytest.approx(before.left() - 0.05 * w)
+
+
+@pytest.mark.parametrize("handle", [0, 1, 2, 3])
+def test_text_resize_keeps_opposite_edge_and_wraps(app, handle):
+    label = _label("text", label="Resection cavity next to the ventricle", font_size=22)
+    label.geometry.update(x=0.2, y=0.5)
+    project = ProjectState(annotations=[label], selected_annotation_id=label.id)
+    view = VideoGraphicsView(project)
+    w, h = 800, 400
+    view.annotation_item.set_size(QSizeF(w, h))
+    before = annotation_label_layout(label, w, h)
+    point = view.annotation_item.handle_points(label, w, h)[handle]
+    x, y = (point.x() + 2) / w, point.y() / h  # imperfect grip should not snap
+    view._select_press((x, y))
+    left = handle in (0, 3)
+    view._select_drag((x + before.box.width() / (2 * w) * (1 if left else -1), y))
+
+    restored = ProjectState.from_dict(project.to_dict()).annotations[0]
+    after = annotation_label_layout(restored, w, h)
+    assert after.box.width() == pytest.approx(before.box.width() / 2)
+    assert after.box.height() > before.box.height()
+    assert after.font.pixelSize() == before.font.pixelSize()
+    assert (after.box.right() if left else after.box.left()) == pytest.approx(
+        before.box.right() if left else before.box.left()
+    )
+    assert (after.box.bottom() if handle in (0, 1) else after.box.top()) == pytest.approx(
+        before.box.bottom() if handle in (0, 1) else before.box.top()
+    )
+
+
+def test_attached_label_resizes_independently_of_the_shape(app):
+    label = _label(label="Resection cavity next to the ventricle", font_size=22)
+    label.geometry.update(x=0.2, y=0.6, width=0.2, height=0.1)
+    view = VideoGraphicsView(ProjectState(annotations=[label], selected_annotation_id=label.id))
+    w, h = 800, 400
+    view.annotation_item.set_size(QSizeF(w, h))
+    shape = view.annotation_item.selection_bounds(label, w, h)
+    before = view.annotation_item.attached_label_rect(label, w, h)
+    point = view.annotation_item.label_handle_points(before)[1]
+    view._select_press((point.x() / w, point.y() / h))
+    view._select_drag(((point.x() - before.width() / 2) / w, point.y() / h))
+    after = view.annotation_item.attached_label_rect(label, w, h)
+
+    assert view.annotation_item.selection_bounds(label, w, h) == shape
+    assert after.left() == pytest.approx(before.left())
+    assert after.top() == pytest.approx(before.top())
+    assert after.width() == pytest.approx(before.width() / 2)
+    assert after.height() > before.height()
+
+
+def test_small_shape_resize_uses_the_nearest_handle(app):
+    shape = _label("ellipse", show_label=False)
+    shape.geometry.update(x=0.2, y=0.2, width=0.01, height=0.015)
+    view = VideoGraphicsView(ProjectState(annotations=[shape], selected_annotation_id=shape.id))
+    w, h = 600, 400
+    view.annotation_item.set_size(QSizeF(w, h))
+    x, y = 0.21 - 1 / w, 0.215 - 1 / h
+    view._select_press((x, y))
+    view._select_drag((x + 0.1, y + 0.1))
+    assert shape.geometry["x"] == 0.2
+    assert shape.geometry["y"] == 0.2
+    assert shape.geometry["width"] == pytest.approx(0.11)
+    assert shape.geometry["height"] == pytest.approx(0.115)

@@ -4,19 +4,17 @@ NeuroEdit is a standalone desktop video editor for preparing operative video for
 conference, research, and educational use. Editing and export run locally;
 NeuroEdit does not upload video or audio to a cloud editing service.
 
-Current release: [NeuroEdit 1.2.1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.1)
+Current release: [NeuroEdit 1.2.2](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.2)
 
 [Download the latest build](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/latest).
 
-### What's new in NeuroEdit 1.2.1
+### What's new in NeuroEdit 1.2.2
 
-- **Combined controls:** timeline zoom, snapping, markers, splitting and fades
-  sit beside playback controls in one full-width bar above the tracks.
-- **More timeline space:** removes unused space below the tracks and the old
-  300-pixel height cap. Stacked rows can use a taller timeline pane.
-- Keeps playback visible in narrow windows, scrolls editing controls when needed,
-  and returns freed space to the preview after resizing or removing stacked rows.
-- Retains import-at-playhead and connected clip reordering from NeuroEdit 1.2.
+- **Resize annotation labels in Select.** Grab a text box corner to set its
+  width. Text wraps as the box narrows. Attached labels have their own resize
+  handles, and the saved width carries through to export.
+- **Open restored projects sooner.** The editor shows the timeline while it
+  checks media in the background. It checks the clip under the playhead first.
 
 The retained security findings are tracked in [SECURITY_FIXES.md](SECURITY_FIXES.md).
 The original scan had partial coverage; these fixes do not constitute a completed audit.
@@ -57,7 +55,7 @@ The original scan had partial coverage; these fixes do not constitute a complete
 
 ### macOS
 
-Download `NeuroEdit-v1.2.1-macOS-unsigned.dmg` from the release page.
+Download `NeuroEdit-v1.2.2-macOS-unsigned.dmg` from the release page.
 Open the DMG, drag `NeuroEdit.app` into Applications, then right-click the app
 and choose `Open` for the first launch.
 
@@ -67,7 +65,7 @@ If macOS blocks launch, open `System Settings` -> `Privacy & Security`, choose
 
 ### Windows
 
-Download `NeuroEdit-v1.2.1-Windows-Setup.exe` from the release page on a
+Download `NeuroEdit-v1.2.2-Windows-Setup.exe` from the release page on a
 Windows PC. If SmartScreen warns, choose `More info` -> `Run anyway`, then follow
 the installer.
 
@@ -86,7 +84,7 @@ saves your work and reopens the same saved project after restarting. Checks only
 contact GitHub when requested; project media stays local.
 
 Builds from v0.5.19-alpha onward include the updater and can update to
-v1.2.1 in the app. Older versions must install manually once.
+v1.2.2 in the app. Older versions must install manually once.
 On macOS, a read-only running copy can update a single identical writable copy
 in `/Applications` or `~/Applications`. Older updater builds may still require
 a one-time manual installation if macOS translocates them. Source checkouts and

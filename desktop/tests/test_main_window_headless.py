@@ -103,6 +103,71 @@ def test_construct_and_switch_all_panels(window, app):
         assert window.project.active_panel == panel
 
 
+@pytest.mark.parametrize("replace_project", [False, True])
+def test_startup_media_checks_restore_preview_before_later_slow_sources(
+    window, app, tmp_path, monkeypatch, replace_project,
+):
+    import threading
+
+    store = ProjectStore.create(tmp_path / "Startup case")
+    paths = [tmp_path / name for name in ("later.mp4", "preview.mp4")]
+    for path in paths:
+        path.touch()
+    clips = [VideoClip(id=str(i), path=str(path), name=path.stem, duration=5,
+                       trim_end=5, start_time=(1 - i) * 5)
+             for i, path in enumerate(paths)]
+    store.save(ProjectState(clips=clips, active_clip_id="1"))
+    monkeypatch.setattr(main_window_module, "default_project_root", lambda: store.project_path.parent)
+    continue_scan = threading.Event()
+    reached_later_clip = threading.Event()
+    probes = []
+
+    def probe(path):
+        probes.append(path)
+        if path == paths[0]:
+            reached_later_clip.set()
+            continue_scan.wait(5)
+            if replace_project:
+                return 0, 0, 0
+        return 5, 1920, 1080
+
+    monkeypatch.setattr(main_window_module, "probe_video", probe)
+    win = MainWindow(defer_media=True)
+    seeks = []
+    monkeypatch.setattr(win, "_seek_global", seeks.append)
+    try:
+        assert probes == []
+        win.show()
+        win._start_restored_media_check("Autosave restore")
+        assert reached_later_clip.wait(2)
+        for _ in range(100):
+            if seeks:
+                break
+            QTest.qWait(10)
+        assert win.isVisible() and seeks == [0]
+        assert probes == [paths[1], paths[0]]
+        assert win._startup_media_timer.isActive()
+        assert win._cached_clip_media_problem(win.project.clips[1]) is None
+        assert probes == [paths[1], paths[0]]
+        if replace_project:
+            replacement = ProjectState()
+            win._activate_project(store, replacement)
+        continue_scan.set()
+        for _ in range(100):
+            if win._startup_media_timer is None:
+                break
+            QTest.qWait(10)
+        assert win._startup_media_timer is None
+        if replace_project:
+            assert win.project is replacement
+            assert win._media_problem_cache == {}
+    finally:
+        continue_scan.set()
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_imovie_style_editing_shortcuts_are_wired(window, monkeypatch):
     calls: list[object] = []
     monkeypatch.setattr(window, "_toggle_play", lambda: calls.append("play"))

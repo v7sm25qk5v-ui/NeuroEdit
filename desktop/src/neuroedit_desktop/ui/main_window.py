@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, SimpleQueue
 
 from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QThread, Qt, QTimer, QUrl
 from PySide6.QtGui import (
@@ -20,7 +21,6 @@ from PySide6.QtGui import (
     QDropEvent,
     QImage,
     QKeySequence,
-    QPixmap,
     QShortcut,
 )
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -221,7 +221,7 @@ class _PlaybackCue:
 
 
 class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, *, defer_media: bool = False) -> None:
         super().__init__()
         self.project = ProjectState()
         self.store = ProjectStore.create(default_project_root())
@@ -274,8 +274,11 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._startup_sam_timer = QTimer(self)
         self._startup_sam_timer.setSingleShot(True)
         self._startup_sam_timer.timeout.connect(self._load_sam_backend)
-        self._validate_loaded_project_media("Autosave restore")
-        self._load_active_clip()
+        self._startup_media_timer = None
+        self._startup_media_cancel = None
+        if not defer_media:
+            self._validate_loaded_project_media("Autosave restore")
+            self._load_active_clip()
         self.refresh()
         # Seed history with initial project state.
         initial_snapshot = self._snapshot()
@@ -2511,12 +2514,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _split_clip_for_gap(self, clip: VideoClip, time_s: float, gap_duration: float) -> None:
         self.project.split_clip_for_gap(clip, time_s, gap_duration)
 
-    def _clip_media_problem(self, clip: VideoClip) -> str | None:
+    @staticmethod
+    def _clip_media_problem(clip: VideoClip) -> str | None:
         path = Path(clip.path)
         if not path.exists():
             return "file is missing"
         if clip.media_type == "image":
-            if QPixmap(str(path)).isNull():
+            if QImage(str(path)).isNull():
                 return "image could not be read"
             return None
         duration, width, height = probe_video(path)
@@ -2548,7 +2552,83 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             problem = self._cached_clip_media_problem(clip)
             if problem is not None:
                 problems.append((clip, problem))
+        self._report_loaded_project_media(context, problems)
 
+    def _start_restored_media_check(self, context: str) -> None:
+        """Check restored sources without waiting on disks or codecs on the UI thread."""
+        if not self.project.clips:
+            self._load_active_clip()
+            return
+        project, store = self.project, self.store
+        sources = {(clip.media_type, clip.path): copy.copy(clip) for clip in project.clips}
+        preview = self._clip_at_time(project.current_time)
+        preview_source = (preview.media_type, preview.path) if preview else None
+        if preview_source is not None:
+            # Restore the frame under the playhead before checking the rest.
+            sources = {preview_source: sources[preview_source], **sources}
+        check = self._clip_media_problem
+        results = SimpleQueue()
+        cancel = self._startup_media_cancel = threading.Event()
+        timer = self._startup_media_timer = QTimer(self)
+        checked = {}
+
+        def scan() -> None:
+            with diagnostics.timed("startup_media_check", sources=len(sources)):
+                for source, clip in sources.items():
+                    if cancel.is_set():
+                        return
+                    signature = (-1, -1)
+                    try:
+                        signature = MediaImportWorker._file_signature(Path(clip.path))
+                        problem = check(clip)
+                    except Exception:  # noqa: BLE001 - report a failed probe as unavailable media
+                        problem = "file could not be checked"
+                    results.put((source, signature, problem))
+
+        def poll() -> None:
+            replaced = self.project is not project or self.store is not store
+            if replaced:
+                cancel.set()
+                timer.stop()
+                timer.deleteLater()
+                self._startup_media_timer = None
+                self._startup_media_cancel = None
+                return
+            if results.empty():
+                return
+            current_sources = {(clip.media_type, clip.path) for clip in project.clips}
+            while True:
+                try:
+                    source, signature, problem = results.get_nowait()
+                except Empty:
+                    break
+                checked[source] = problem
+                if source not in current_sources:
+                    continue
+                key = (*source, *signature)
+                self._media_problem_cache.setdefault(key, problem)
+                _, latest_key = self._media_stat_cache.setdefault(source, (time.monotonic(), key))
+                checked[source] = self._media_problem_cache.get(latest_key, problem)
+                if source == preview_source and not self._timeline_playing and self._scrub_project is None:
+                    active = self._clip_at_time(project.current_time)
+                    if active is not None and (active.media_type, active.path) == source:
+                        self.audio.setMuted(project.is_muted)
+                        self._seek_global(project.current_time)
+            if len(checked) < len(sources):
+                return
+            timer.stop()
+            timer.deleteLater()
+            self._startup_media_timer = None
+            self._startup_media_cancel = None
+            problems = [(clip, problem) for clip in project.clips
+                        if (problem := checked.get((clip.media_type, clip.path))) is not None]
+            self._report_loaded_project_media(context, problems)
+
+        timer.timeout.connect(poll)
+        timer.start(30)
+        threading.Thread(target=scan, name="neuroedit-startup-media", daemon=True).start()
+
+    def _report_loaded_project_media(self, context: str, problems: list[tuple[VideoClip, str]]) -> None:
         bad_ids = {clip.id for clip, _problem in problems}
         if self.project.active_clip_id in bad_ids:
             replacement = next((clip for clip in self.project.clips if clip.id not in bad_ids), None)
@@ -3561,10 +3641,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             event.ignore()
             return
         self._closing = True
+        startup_cancel = getattr(self, "_startup_media_cancel", None)
+        if startup_cancel is not None:
+            startup_cancel.set()
         self._cancel_scrub_preview()
         self.audio_preview.stop()
         for timer_attr in ("autosave_timer", "_sam_heartbeat_timer",
-                           "_startup_sam_timer", "_startup_tutorial_timer"):
+                           "_startup_sam_timer", "_startup_tutorial_timer", "_startup_media_timer"):
             timer = getattr(self, timer_attr, None)
             if timer is not None:
                 timer.stop()

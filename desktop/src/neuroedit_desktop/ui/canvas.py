@@ -324,6 +324,10 @@ class AnnotationGraphicsItem(QGraphicsObject):
             painter.setPen(QPen(QColor("#fbbf24"), 1.5, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(label_rect.adjusted(-3, -3, 3, 3), 5, 5)
+            painter.setPen(QPen(QColor("#ffffff"), 1))
+            painter.setBrush(QBrush(QColor("#fbbf24")))
+            for point in self.label_handle_points(label_rect):
+                painter.drawEllipse(point, 5.0, 5.0)
 
     def selection_bounds(self, ann: Annotation, w: float, h: float) -> QRectF | None:
         if ann.type in ("rect", "ellipse", "redact"):
@@ -418,10 +422,19 @@ class AnnotationGraphicsItem(QGraphicsObject):
         if w <= 0 or h <= 0:
             return None
         px, py = norm_x * w, norm_y * h
-        for idx, point in enumerate(self.handle_points(ann, w, h)):
-            if math.hypot(point.x() - px, point.y() - py) <= 10.0:
-                return idx
-        return None
+        points = self.handle_points(ann, w, h)
+        label_rect = self.attached_label_rect(ann, w, h)
+        if label_rect is not None:
+            points += self.label_handle_points(label_rect)
+        distance, index = min(
+            ((math.hypot(point.x() - px, point.y() - py), idx)
+             for idx, point in enumerate(points)), default=(math.inf, 0),
+        )
+        return index if distance <= 10.0 else None
+
+    @staticmethod
+    def label_handle_points(rect: QRectF) -> list[QPointF]:
+        return [QPointF(rect.left(), rect.center().y()), QPointF(rect.right(), rect.center().y())]
 
     def _rect_from_geometry(self, ann: Annotation, w: float, h: float) -> QRectF:
         return QRectF(
@@ -786,6 +799,7 @@ class VideoGraphicsView(QGraphicsView):
         self._select_mode: str | None = None  # "move" | "resize"
         self._select_target_id: str | None = None
         self._select_handle: int | None = None
+        self._select_start_label_box: QRectF | None = None
         self._select_start_geometry: dict | None = None
         self._select_did_mutate = False  # True once a select drag actually moved/resized
         self._slide_drag = None  # (mode, "title" | "body", slide_id, start_norm, start_rect, handle)
@@ -1139,7 +1153,7 @@ class VideoGraphicsView(QGraphicsView):
                     )
                 return
         if self._select_mode and project.active_tool == "select":
-            norm = self._scene_to_norm(event.position().toPoint())
+            norm = self._scene_to_norm(event.position().toPoint(), clamp=self._select_mode == "resize")
             if norm is not None:
                 self._select_drag(norm)
                 return
@@ -1185,6 +1199,7 @@ class VideoGraphicsView(QGraphicsView):
             self._select_mode = None
             self._select_target_id = None
             self._select_handle = None
+            self._select_start_label_box = None
             self._select_start_geometry = None
             self._drag_start = None
             self._drag_current = None
@@ -1335,6 +1350,7 @@ class VideoGraphicsView(QGraphicsView):
         return Qt.CursorShape.SizeBDiagCursor
 
     def _select_press(self, norm: tuple[float, float]) -> None:
+        self._select_start_label_box = None
         project = self.annotation_item.project
         current_id = project.selected_annotation_id
         current = next(
@@ -1343,13 +1359,16 @@ class VideoGraphicsView(QGraphicsView):
         size = self.annotation_item.boundingRect().size()
         w, h = size.width(), size.height()
 
-        if current is not None:
+        if current is not None and current.is_visible_at(project.current_time):
             handle = self.annotation_item.hit_test_handle(current, *norm)
             if handle is not None:
                 self._select_mode = "resize"
                 self._select_target_id = current.id
                 self._select_handle = handle
                 self._select_start_geometry = dict(current.geometry)
+                if current.type == "text" or handle >= len(self.annotation_item.handle_points(current, w, h)):
+                    layout = annotation_label_layout(current, w, h)
+                    self._select_start_label_box = layout.box if layout is not None else None
                 self._drag_start = norm
                 return
             if current.type in {"rect", "ellipse", "arrow"}:
@@ -1396,6 +1415,7 @@ class VideoGraphicsView(QGraphicsView):
         dx = norm[0] - self._drag_start[0]
         dy = norm[1] - self._drag_start[1]
         start = self._select_start_geometry
+        before = dict(ann.geometry)
 
         if self._select_mode == "move":
             if ann.type == "arrow":
@@ -1421,37 +1441,64 @@ class VideoGraphicsView(QGraphicsView):
             ann.geometry["label_dx"] = float(start.get("label_dx", 0.0)) + dx
             ann.geometry["label_dy"] = float(start.get("label_dy", 0.0)) + dy
         elif self._select_mode == "resize":
-            if ann.type == "arrow":
-                if self._select_handle == 0:
-                    ann.geometry["x1"] = norm[0]
-                    ann.geometry["y1"] = norm[1]
-                else:
-                    ann.geometry["x2"] = norm[0]
-                    ann.geometry["y2"] = norm[1]
+            if self._select_start_label_box is not None:
+                self._resize_annotation_label(ann, dx)
+            elif ann.type == "arrow":
+                endpoint = 1 if self._select_handle == 0 else 2
+                x_key, y_key = f"x{endpoint}", f"y{endpoint}"
+                ann.geometry[x_key] = max(0.0, min(1.0, float(start.get(x_key, 0.0)) + dx))
+                ann.geometry[y_key] = max(0.0, min(1.0, float(start.get(y_key, 0.0)) + dy))
             elif ann.type in ("rect", "ellipse", "redact"):
                 x0 = float(start.get("x", 0.0))
                 y0 = float(start.get("y", 0.0))
                 x1 = x0 + float(start.get("width", 0.0))
                 y1 = y0 + float(start.get("height", 0.0))
                 idx = self._select_handle or 0
-                if idx == 0:   # top-left
-                    x0, y0 = norm
-                elif idx == 1: # top-right
-                    x1, y0 = norm[0], norm[1]
-                elif idx == 2: # bottom-right
-                    x1, y1 = norm
-                elif idx == 3: # bottom-left
-                    x0, y1 = norm[0], norm[1]
+                if idx in (0, 3):
+                    x0 = max(0.0, min(1.0, x0 + dx))
+                else:
+                    x1 = max(0.0, min(1.0, x1 + dx))
+                if idx in (0, 1):
+                    y0 = max(0.0, min(1.0, y0 + dy))
+                else:
+                    y1 = max(0.0, min(1.0, y1 + dy))
                 ann.geometry["x"] = min(x0, x1)
                 ann.geometry["y"] = min(y0, y1)
                 ann.geometry["width"] = abs(x1 - x0)
                 ann.geometry["height"] = abs(y1 - y0)
-            elif ann.type == "text":
-                ann.geometry["x"] = norm[0]
-                ann.geometry["y"] = norm[1]
+        if ann.geometry == before:
+            return
         self._select_did_mutate = True
         self.annotation_mutated.emit()
         self.annotation_item.update()
+
+    def _resize_annotation_label(self, ann: Annotation, dx: float) -> None:
+        box = self._select_start_label_box
+        start = self._select_start_geometry
+        handle = self._select_handle
+        if box is None or start is None or handle is None:
+            return
+        if dx == 0:
+            ann.geometry = dict(start)
+            return
+        size = self.annotation_item.boundingRect().size()
+        w, h = size.width(), size.height()
+        standalone = ann.type == "text"
+        left = handle in (0, 3) if standalone else handle == len(self.annotation_item.handle_points(ann, w, h))
+        available = box.right() - 1 if left else w - 1 - box.left()
+        width = max(min(32.0, available), min(available, box.width() + (-dx if left else dx) * w))
+        ann.geometry["label_width"] = width / w
+        layout = annotation_label_layout(ann, w, h)
+        if layout is None:
+            return
+        x = box.right() - layout.box.width() if left else box.left()
+        y = box.bottom() - layout.box.height() if standalone and handle in (0, 1) else box.top()
+        if standalone:
+            ann.geometry.update(x=x / w, y=y / h)
+        else:
+            anchor = layout.box.topLeft() - layout.frame_shift
+            ann.geometry["label_dx"] = float(ann.geometry.get("label_dx", 0.0)) + (x - anchor.x()) / w
+            ann.geometry["label_dy"] = float(ann.geometry.get("label_dy", 0.0)) + (y - anchor.y()) / h
 
     def _drag_is_large_enough(
         self,

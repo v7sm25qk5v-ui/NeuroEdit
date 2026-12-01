@@ -1115,3 +1115,35 @@ keyboard focus (clicked or tabbed into); the wheel then scrolls the
 surrounding panel instead. Wheel scrolling never gives them focus. Once
 focused, the wheel still adjusts the value. Timeline and scroll-area wheel
 behaviour is unchanged. A test covers unfocused vs focused wheel events.
+
+## NE-041 — Resize text boxes and attached labels in Select
+
+**Reported 2026-12-01.** Dragging any text handle moved the top-left anchor
+instead of resizing. On small annotations, overlapping hit targets could also
+select the wrong corner.
+
+**Acceptance.** Drag the nearest handle without snapping the box to the pointer.
+Text wraps to the new width and the box grows vertically as needed. Attached
+labels resize independently of their shape. Save and reopen the chosen width
+and use the same layout on the canvas and in exports.
+
+**Status 2026-12-01:** Fixed locally. Tests cover all four corners, overlapping
+handles, independent attached-label resize, project round-trip, and preview and
+export parity. Older labels retain automatic sizing until resized.
+
+## NE-042 — Show the editor while restored media is checked
+
+**Reported 2026-12-01.** The editor sometimes takes too long to appear on launch.
+Restoring a project previously opened every source in the UI thread before
+showing the window. A slow disk or codec could hold up the entire launch.
+
+**Acceptance.** Show the restored timeline before checking media. Check the
+playhead source first, request its preview as soon as it is ready, and report
+unavailable sources after background checks finish. Ignore results for a
+replaced project and stop scheduling checks on close.
+
+**Status 2026-12-01:** Fixed locally for autosave and update restart. In a
+controlled macOS offscreen run with eight probes delayed by 150 ms each, the
+window appeared in 215 ms versus 1,453 ms, and the first preview was requested
+in 375 ms versus 1,411 ms. Installed-app cold start with the user's media
+remains to be measured.

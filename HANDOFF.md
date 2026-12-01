@@ -1,5 +1,37 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-01 — Prepared NeuroEdit 1.2.2
+
+- Cut patch release v1.2.2 from the annotation resize and startup fixes (NE-041
+  and NE-042). Synchronized the package version, README and checked-in notes.
+  Local verification of the fixes covered 219 targeted tests and lint.
+- GitHub's tag workflow runs the full macOS quality gate and builds both
+  installers. Final handoff will record CI, publication and updater metadata.
+
+## 2026-12-01 — Label resizing and startup media checks (NE-041/042)
+
+- In Select, hit the nearest resize handle and use the pointer displacement,
+  so a grip slightly off-center does not jump. A text corner changes wrap width
+  and anchors the opposite side. The box height follows the wrapped text.
+  Attached labels on boxes, ellipses, and arrows have independent side handles.
+  The normalized `geometry.label_width` persists through project serialization
+  and the shared canvas/export label layout. Older labels retain automatic sizing.
+- The normal app entry point defers restored-media validation until after showing
+  the window, including when an update reopens a saved case. A background scan
+  checks unique sources and prioritizes the playhead. The UI requests that frame
+  when its check arrives and reports unavailable media once the scan completes.
+  A parented timer delivers results only to the same project and store. Closing
+  or replacing the project cancels the scan between sources.
+- In a controlled macOS offscreen comparison of eight sources at 150 ms per
+  probe, window show plus event processing dropped from 1,453 to 215 ms. The
+  first preview request dropped from 1,411 to 375 ms. These timings isolate media
+  validation and do not measure packaging, storage hydration or codec latency
+  on the user's footage. Logs under `/private/tmp/neuroedit-dec01/`.
+- Verification used an isolated environment and temporary project settings.
+  219 targeted tests passed, including restored preview ordering, discarded
+  results after project replacement, and label preview/export parity. Ruff and
+  `git diff --check` passed. The changes are local and await installed-app testing.
+
 ## 2026-11-21 — NeuroEdit 1.2.1 published and verified
 
 - Published [v1.2.1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.1)
