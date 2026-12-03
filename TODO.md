@@ -717,3 +717,46 @@ command-line tools.
   palette (no red) burned into the saved PNGs. Focused tests in
   `tests/test_sam_workflow.py`. UX choices grounded in research on
   Premiere/Resolve/FCP/Roto Brush/3D Slicer conventions and complaints.
+
+## Dependency & Security Audit (automation-maintained)
+
+_Run 2026-12-03 (scheduled). Checked PyPI for latest versions and
+PyPI/OSV advisories for the pinned release set and the `[sam]` optional floors._
+
+### Security — action recommended (low urgency, hardening)
+- [ ] **Raise the `[sam]` optional-dependency floors in `desktop/pyproject.toml`.**
+  These extras are unpinned `>=` with floors that sit below their
+  security-fixed releases, so a constrained/forced resolve could install a
+  version with known CVEs:
+  - `torch>=2.7` — floor 2.7.0 permits the `weights_only` unpickler RCE
+    (CVE-2026-24747, fixed in 2.10.0) plus several DoS / memory-corruption CVEs.
+    Suggest `>=2.10`.
+  - `transformers>=5.6` — floor permits path-traversal arbitrary file write
+    (CVE-2026-9856, fixed in 5.10.0). Suggest `>=5.10`. (Note CVE-2026-80047,
+    remote-file write on trust-remote-code, still has no fixed release — avoid
+    `trust_remote_code=True` regardless.)
+  - `pillow>=10` — floor permits 80+ CVEs (ImageMath eval RCE, bundled-libwebp
+    heap overflow, many decoder OOB writes/DoS; latest fixes land in 13.0.0).
+    Suggest `>=13`.
+  Why low urgency: the SAM stack is opt-in, is **not** in
+  `requirements-release.txt`, and a default `pip install -e ".[sam]"` already
+  resolves to the latest (fixed) versions. The loose floors only bite under a
+  forced/pinned old resolve — this is defense-in-depth, not an active exposure.
+
+### Shipped (pinned) dependencies — no known CVEs
+Every entry in `desktop/requirements-release.txt` is advisory-clean at its
+pinned version. Non-security updates are available:
+
+| Package | Pinned | Latest | Bump |
+|---|---|---|---|
+| imageio-ffmpeg | 0.6.0 | 0.8.2 | minor |
+| numpy | 2.4.6 | 2.5.5 | minor |
+| opencv-python | 4.13.0.92 | 5.1.0.95 | **major** (4→5) — read changelog/ABI notes before bumping |
+| PySide6 | 6.11.1 | 6.12.1 | minor |
+| pyinstaller | 6.20.0 | 6.22.3 | patch |
+| pytest | 9.2.0 | 9.2.0 | up to date |
+| ruff | 0.15.22 | 0.17.6 | minor (0.x) |
+
+None of the above are security-driven. No changelog breaking-change review was
+done for these; the opencv 4→5 **major** is the only one that warrants a
+changelog read (and a `723`-test + Ruff run) before updating.
