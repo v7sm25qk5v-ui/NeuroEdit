@@ -405,6 +405,50 @@ items.
   result (and `now`) into `_next_cut_clip` instead of re-scanning. Watch item;
   only act if a large-project profile shows it. Affected: `ui/main_window.py`.
 
+## Dependency & Security Audit (automated 2026-12-04)
+
+_(scheduled dependency scan — pinned release build has **no active CVEs**; items
+below are hygiene/upkeep, not a live incident. Latest versions checked against
+PyPI on 2026-12-04.)_
+
+- [ ] **Raise the `[sam]` optional-extra floors in `pyproject.toml` (security
+  hygiene, highest priority here).** These are `>=` floor constraints, so a
+  normal `pip install -e ".[sam]"` already resolves to clean latest versions
+  and the default venv ships without the SAM stack at all — so there is **no
+  live exposure**. But the current floors are low enough to *permit* resolving
+  known-vulnerable versions if a transitive pin or lockfile ever forces them:
+  - `pillow>=10` — floor 10.x carries a long CVE list incl. CVE-2023-4863
+    (WebP heap overflow, critical) and 2026 decoder CVEs; latest **13.0.0**.
+    Suggest `pillow>=11`.
+  - `torch>=2.7` — floor permits CVE-2025-3730, CVE-2025-55551/2/7/8/60 et al.;
+    latest **2.15.0**. Suggest `torch>=2.10` (clears all listed advisories).
+  - `transformers>=5.6` — floor permits CVE-2026-9856 (fixed 5.10.0) and
+    CVE-2026-80047; latest **5.26.0**. Suggest `transformers>=5.10`.
+  - `torchvision>=0.22`→0.29.2, `huggingface-hub>=0.30`→2.5.0,
+    `safetensors>=0.5`→0.8.0 — no advisories; bump floors opportunistically to
+    keep pace with the torch/transformers bump.
+  Verify: `python -m pytest tests/ -q` + a SAM probe/segment smoke test after
+  bumping, since transformers 5.x and torch 2.x model-loading APIs are what
+  `sam_backend.py` filters via `inspect.signature`.
+
+- [ ] **Evaluate `opencv-python` 4.13.0.92 → 5.1.0.95 (MAJOR, breaking-risk).**
+  OpenCV 5.x is a major release with removed/changed C++/Python APIs. NeuroEdit
+  uses OpenCV for frame extraction (`sam_backend.py`) and filmstrip decode
+  (`ui/timeline_thumbnails.py`). Do **not** auto-bump the pin in
+  `requirements-release.txt`; test `VideoCapture`/`cap.grab()`/frame-read paths
+  (CFR forward-read in `exporter._frame_for_clip`, `video_probe.py`) on both
+  platforms before moving. No known CVE in either version.
+
+- [ ] **Routine pinned-dep refresh in `requirements-release.txt` (no CVEs, all
+  low-risk minors — refresh after validating a build per the file's own note).**
+  `imageio-ffmpeg` 0.6.0→0.8.2 · `numpy` 2.4.6→2.5.5 · `PySide6` 6.11.1→6.12.1
+  (Qt 6.12; re-check QtMultimedia playback/cue + Metal overlay) · `pyinstaller`
+  6.20.0→6.22.3 · `ruff` 0.15.22→0.17.6 (may add/alter lint rules — run
+  `ruff check src tests scripts` and review new diagnostics). `pytest` 9.2.0 is
+  already current. GitHub Actions (`checkout`/`setup-python`/`upload-artifact`/
+  `download-artifact` v4–v5, `softprops/action-gh-release` v2) are SHA-pinned
+  and current.
+
 ## P0 — Unblock and ship the current alpha
 
 - [x] Fix the dev environment — Python 3.13 reinstalled 2026-06-10; venv
