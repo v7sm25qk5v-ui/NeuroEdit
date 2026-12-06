@@ -11,6 +11,53 @@ PHI story (P3) which is the trust-critical feature for clinical users. Captions
 and export polish (P4) widen the audience. Stryker/DICOM (P5) is the largest
 bet and stays parked until sample data and a design pass exist.
 
+## Dependency & Security Updates
+_(automation-maintained — appended by the scheduled dependency audit)_
+
+### 2026-12-06 dependency audit — requires updating
+
+- [ ] **Upgrade PySide6 6.11.1 → 6.12.1 (security — shipped dependency).** The
+  pinned `PySide6==6.11.1` in `desktop/requirements-release.txt` is affected by
+  active Qt CVEs in code paths this app actually exercises:
+  - **CVE-2026-118968** — denial-of-service in Qt Multimedia's **WAV audio
+    decoding**, affecting Qt 6.11.0 through 6.12.0. NeuroEdit records and plays
+    back WAV narration (`ui/audio_panel.py`, `ui/audio_preview.py`) and decodes
+    user-supplied media via `QMediaPlayer`, so a crafted WAV can crash the app.
+    Fixed in Qt > 6.12.0 → take PySide6 6.12.1.
+  - **CVE-2026-79616** — out-of-bounds read in `QQuickSvgParser`, affecting
+    through 6.11.1. Lower risk here (SVG marks are bundled assets, not user
+    input) but still closed by the upgrade.
+  - **CVE-2026-107157** — out-of-bounds read in Qt Core CBOR parsing; fixed in
+    6.11.3 / 6.12.0.
+  Minor version bump (project floor is `PySide6>=6.8`). Verify the full suite and
+  both installer builds before re-pinning, per the release gate in CLAUDE.md.
+  Severity: **moderate** (DoS / crash on malicious media input; no known RCE).
+
+- [ ] **Raise optional `[sam]` floors in `desktop/pyproject.toml` (security
+  hardening).** These are `>=` floors, not shipped pins, and the release venv
+  ships without torch — but the floors currently permit installing versions with
+  known RCE-class CVEs when someone runs `pip install -e ".[sam]"`:
+  - `torch>=2.7` → **`torch>=2.10.0`** — CVE-2026-24747 (CVSS 8.8): malicious
+    `.pth` checkpoint corrupts memory via the `weights_only` unpickler, fixed in
+    2.10.0. Relevant because SAM loads downloaded model weights. (Note: several
+    other 2026 torch PT2-loader CVEs also affect 2.10.0 — track GHSA-63cw-57p8-fm3p
+    and pick the highest safe version at upgrade time.)
+  - `pillow>=10` → **`pillow>=13.0.0`** — multiple 2026 CVEs incl. critical
+    JPEG/PSD/EPS overflows (e.g. CVE-2026-25990, CVE-2026-112403), fixed across
+    12.x–13.0.0.
+  - `transformers>=5.6` is **already safe** — above the fixes for CVE-2026-5241
+    (5.5.0), CVE-2026-4372 (5.3.0), CVE-2026-1839 (5.0.0). No change needed.
+  Severity: **low-to-moderate for the shipped app** (optional, not in the release
+  venv), but worth closing so a `[sam]` install can't pull a vulnerable torch/Pillow.
+
+### 2026-12-06 dependency audit — routine (non-security)
+
+- [ ] Routine version bumps, no advisories found at pinned versions. Batch when
+  convenient: `imageio-ffmpeg 0.6.0→0.8.2`, `numpy 2.4.6→2.5.5`,
+  `pyinstaller 6.20.0→6.22.3`, `ruff 0.15.22→0.17.6` (dev-only). `pytest 9.2.0`
+  is current. **`opencv-python 4.13.0.92→5.1.0.95` is a MAJOR (4.x→5.x) bump —
+  not security-driven; defer and test deliberately, do not batch with the above.**
+
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
