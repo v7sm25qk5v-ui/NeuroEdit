@@ -717,3 +717,52 @@ command-line tools.
   palette (no red) burned into the saved PNGs. Focused tests in
   `tests/test_sam_workflow.py`. UX choices grounded in research on
   Premiere/Resolve/FCP/Roto Brush/3D Slicer conventions and complaints.
+
+## Dependency Audit (2026-12-10, automation-maintained)
+
+Scheduled scan of `desktop/pyproject.toml` + `desktop/requirements-release.txt`
+against PyPI (latest) and PyPI/OSV advisory data. **Shipped/pinned production
+deps are all advisory-free.** Findings below are hardening + upkeep, none an
+active exposure in a built release.
+
+### Security (do first)
+
+- [ ] **Raise `[sam]` extra version floors — they permit known-vulnerable
+  installs.** The optional ML stack uses open floors that still allow very old,
+  CVE-ridden releases. A fresh `pip install -e ".[sam]"` currently resolves to
+  safe latest versions, so this guarantees a safe *minimum*, it does not fix a
+  shipped install (these extras are not in `requirements-release.txt`).
+  - `pillow>=10` → bump to `>=13` (latest 13.0.0). Floor 10.0.0 carries critical
+    RCEs incl. CVE-2023-4863 (libwebp heap overflow) and CVE-2023-50447
+    (ImageMath.eval code execution), plus dozens of DoS/overflow CVEs fixed
+    across 10.2.0–13.0.0.
+  - `transformers>=5.6` → bump to `>=5.10` (latest 5.27.0). Floor exposes
+    CVE-2026-9856 (fixed 5.10.0); CVE-2026-80047 is still unfixed upstream —
+    track it.
+  - `torch>=2.7` → bump to `>=2.13` (latest 2.15.0). Floor exposes
+    CVE-2025-2999/3000/3001, CVE-2025-55551–55560, CVE-2025-3730,
+    CVE-2026-24747 (various fixed 2.7.1→2.13.0). CVE-2026-4538 still unfixed —
+    track it.
+  - `huggingface-hub>=0.30`, `safetensors>=0.5`, `torchvision>=0.22`: floors are
+    advisory-free but far behind (latest 2.6.0 / 0.8.0 / 0.29.2); bump for
+    upkeep when the SAM stack is next validated.
+
+### Version upkeep (no advisories)
+
+- [ ] **opencv-python major available: 4.13.0.92 → 5.1.0.95 (MAJOR).** The core
+  floor `opencv-python>=4.10` already spans the 4→5 major boundary, so a fresh
+  unpinned dev install can pull 5.x. Validate OpenCV 5 against the frame-extract
+  / probe paths (`sam_backend.py`, `video_probe.py`, `media_convert.py`) before
+  adopting; consider capping `<5` in pyproject until validated, and only then
+  repin `requirements-release.txt`.
+- [ ] **ruff 0.15.22 → 0.17.6**, but `pyproject.toml` caps `ruff<0.16`. Raising
+  the cap to `<0.18` pulls in new lint rules — do it deliberately and re-green
+  `ruff check` before pinning.
+- [ ] Minor bumps for the pinned prod set (no advisories, refresh on next
+  validated build per the requirements-release header): imageio-ffmpeg
+  0.6.0→0.8.2, numpy 2.4.6→2.5.5, PySide6 6.11.1→6.12.1, pyinstaller
+  6.20.0→6.22.3. **pytest 9.2.0 is already latest.**
+- [ ] Note: core pyproject floors are open-ended (`numpy>=2.0`,
+  `PySide6>=6.8`, `opencv-python>=4.10`), so a fresh dev env drifts ahead of the
+  pinned reproducible build (numpy 2.5.5 / PySide6 6.12.1 / opencv 5.1). Decide
+  whether to tighten floors to the pinned majors for reproducibility.
