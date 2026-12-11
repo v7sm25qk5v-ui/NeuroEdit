@@ -14,6 +14,38 @@ bet and stays parked until sample data and a design pass exist.
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
+- [ ] **2026-12-11 dependency audit — security hardening (optional `[sam]`
+  floors permit known-vulnerable versions).** A fresh `pip install -e ".[sam]"`
+  resolves to the safe latest today, and torch/SAM are not in the shipped
+  release build (`requirements-release.txt` has no CVEs), so this is latent
+  hardening rather than an active exploit — but the floors in
+  `desktop/pyproject.toml` should be raised so a resolver can never select a
+  vulnerable build:
+  - `pillow>=10` permits 10.0.0, which carries CVE-2023-50447 (arbitrary code
+    execution via `ImageMath.eval`) plus a long tail of heap-overflow CVEs
+    fixed through 13.0.0. → raise to `pillow>=13`. Relevant because image clips
+    are processed by Pillow.
+  - `torch>=2.7` permits 2.7.0, which carries multiple critical CVEs
+    (CVE-2025-2999/3000/3001) and CVE-2026-24747 (`weights_only` unpickler RCE,
+    fixed 2.10.0); last listed critical fixed by 2.13.0. → raise to
+    `torch>=2.13` (latest is 2.15.0).
+  - `transformers>=5.6` permits <5.10, which carries CVE-2026-9856. → raise to
+    `transformers>=5.10` (latest is 5.27.0).
+  - Clean floors (no change needed): `safetensors>=0.5`, `huggingface-hub>=0.30`,
+    `torchvision>=0.22`.
+- [ ] **2026-12-11 dependency audit — opencv major bump (decision needed).**
+  `opencv-python` 4.13.0.92 → 5.1.0.95 is a **major** (OpenCV 5.x) release with
+  potential breaking changes to the frame-extraction/decode paths in
+  `sam_backend.py` and `video_probe.py`. No CVEs on the pinned 4.13.0.92.
+  Evaluate OpenCV 5 API/behavior changes before bumping `requirements-release.txt`
+  and the `opencv-python>=4.10` constraint.
+- [ ] **2026-12-11 dependency audit — routine refreshes (no CVEs, minor/patch).**
+  Pinned release deps have no known advisories; the following non-breaking
+  updates are available and should be refreshed per the file's "validate a new
+  build on both supported platforms" note: imageio-ffmpeg 0.6.0 → 0.8.2,
+  numpy 2.4.6 → 2.5.5, PySide6 6.11.1 → 6.12.1, pyinstaller 6.20.0 → 6.22.3,
+  ruff 0.15.22 → 0.17.7. pytest is already current (9.2.0).
+
 - [x] **Timeline reordering, wheel navigation, overlapping labels, split names,
   and playback flashes.** Fixed 2026-09-07, with drag behavior revised after
   user feedback: explicit reordering compacts the primary video storyline, and
