@@ -1,0 +1,87 @@
+{
+  "tag": "v1.3.0-alpha.2",
+  "release_id": 479860893,
+  "release_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.2",
+  "published_at": "2026-12-12T21:42:53Z",
+  "verified_at": "2026-12-12T21:43:51.451157+00:00",
+  "source_commit": "ad121b500fc264988d6bc1cfeb17744e6851e217",
+  "annotated_tag_object": "ba364432f41688c1c90b84e1be305d151e3018fe",
+  "latest_tag": "v1.3.0-alpha.2",
+  "sidebar_verified": true,
+  "readme_and_release_notes_verified": true,
+  "tagged_workflow": {
+    "id": 49028969934,
+    "conclusion": "success",
+    "macos_passed": 1068,
+    "macos_pytest_seconds": 231.21
+  },
+  "main_workflow": {
+    "id": 49028969947,
+    "conclusion": "success",
+    "macos_passed": 1068,
+    "macos_pytest_seconds": 198.08
+  },
+  "windows_required_passed": 5,
+  "windows_informational": {
+    "tagged": {
+      "passed": 1039,
+      "failed": 21,
+      "skipped": 8,
+      "new_failures_vs_v1_3_0_alpha_1": [
+        "tests/test_small_lifecycle_items.py::test_library_relative_time_uses_modified_label_for_file_mtime",
+        "tests/test_teaching_case.py::test_teaching_case"
+      ]
+    },
+    "main": {
+      "passed": 1040,
+      "failed": 20,
+      "skipped": 8,
+      "new_failures_vs_v1_3_0_alpha_1": [
+        "tests/test_teaching_case.py::test_teaching_case"
+      ]
+    }
+  },
+  "provenance": {
+    "url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/attestations/80383577",
+    "source_ref": "refs/tags/v1.3.0-alpha.2",
+    "signer_workflow": "v7sm25qk5v-ui/NeuroEdit/.github/workflows/build.yml"
+  },
+  "assets": [
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.dmg",
+      "size": 130508034,
+      "state": "uploaded",
+      "digest": "sha256:0b5c187c99103f4b1ef1fead47efce0c7ffd913db1cdd2fd30ec52678d4676dc",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.dmg",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.zip",
+      "size": 117777018,
+      "state": "uploaded",
+      "digest": "sha256:7bafa2a5644bcf640f2cd3de3ae649e5035fd039a5b2e5be0ff172736a8b6568",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.zip",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.2-Windows-Setup.exe",
+      "size": 100496137,
+      "state": "uploaded",
+      "digest": "sha256:6a30a52f16ac81c6e33dae82b30dc76a0fdc7ea759fd851a601f7ec92af432f0",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-Windows-Setup.exe",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    }
+  ],
+  "updater": {
+    "from": "v1.3.0-alpha.1",
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "public_metadata_parsed": true
+  },
+  "verification_scope": "Public downloads, digests, signed build attestations, DMG checksum, ZIP app signature and version. macOS arm64 ad-hoc signed without notarization. Windows unsigned. Native installation, update and restart were not tested."
+}

@@ -1,5 +1,14 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-12 — NeuroEdit 1.3.0 alpha 2 published
+
+[Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.2) · [Walkthrough](desktop/docs/releases/v1.3.0-alpha.2.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.2-verification.json)
+
+- Tagged `ad121b5` as `v1.3.0-alpha.2`. Includes trim-to-playhead shortcuts, preview speed controls, timestamp-aware seeking, skipped-section PHI review and playback of the finished MP4.
+- [Main](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/49028969947) and [tag](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/49028969934) passed macOS lint, 1,068 macOS tests and all five required Windows checks.
+- The informational Windows suite reported 20 failures on main and 21 on the tag, with eight skips each. Both include the 19 Alpha 1 failures and a new path separator mismatch in `test_teaching_case.py:77` before playback assertions. The tag also failed a relative-time assertion (two versus three days). Compare paths as Path objects and check the time boundary in a follow-up.
+- Verified all three public downloads, SHA-256 hashes, GitHub attestations, DMG integrity, ZIP app signature and updater selection from Alpha 1. Mac is Apple Silicon, ad-hoc signed and unnotarized. Windows is unsigned. Native installation, update and restart remain unverified.
+
 ## 2026-12-12 — NeuroEdit 1.3.0 alpha 1 published
 
 - [v1.3.0-alpha.1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.1) ships the surgeon workspace, guided PHI review, timeline improvements, project preservation and export fixes from `82717b3`. The README, GitHub Latest and Releases sidebar point to this alpha.
