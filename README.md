@@ -4,17 +4,17 @@ NeuroEdit is a standalone desktop video editor for preparing operative video for
 conference, research, and educational use. Editing and export run locally;
 NeuroEdit does not upload video or audio to a cloud editing service.
 
-Current release: [NeuroEdit 1.2.2](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.2)
+[NeuroEdit 1.3.0 alpha 1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.1) · [Latest downloads](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/latest)
 
-[Download the latest build](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/latest).
+### What's new in 1.3.0 alpha 1
 
-### What's new in NeuroEdit 1.2.2
-
-- **Resize annotation labels in Select.** Grab a text box corner to set its
-  width. Text wraps as the box narrows. Attached labels have their own resize
-  handles, and the saved width carries through to export.
-- **Open restored projects sooner.** The editor shows the timeline while it
-  checks media in the background. It checks the clip under the playhead first.
+- **More room for footage.** Edit opens with the inspector hidden. Pick a
+  drawing tool to see its controls, or use Case plan for teaching points.
+- **Review beside the video.** Play, scrub and redact during guided PHI review.
+  Return to Export with your destination and encoding choices intact.
+- **Safer project copies and exports.** Save As carries managed assets with
+  the project. Export flags shortened footage, unreadable narration and
+  missing masks before you share a case.
 
 The retained security findings are tracked in [SECURITY_FIXES.md](SECURITY_FIXES.md).
 The original scan had partial coverage; these fixes do not constitute a completed audit.
@@ -55,19 +55,27 @@ The original scan had partial coverage; these fixes do not constitute a complete
 
 ### macOS
 
-Download `NeuroEdit-v1.2.2-macOS-unsigned.dmg` from the release page.
-Open the DMG, drag `NeuroEdit.app` into Applications, then right-click the app
-and choose `Open` for the first launch.
+Download the [Apple Silicon disk image](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.dmg)
+or [ZIP](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.zip).
+Open the disk image or extract the ZIP, then drag `NeuroEdit.app` into Applications.
 
-This build is unsigned and not notarized, so macOS may show a developer warning.
-If macOS blocks launch, open `System Settings` -> `Privacy & Security`, choose
-`Open Anyway`, then right-click `NeuroEdit.app` -> `Open` again.
+The Mac app has an ad-hoc signature only. It lacks an Apple Developer ID
+signature and notarization. macOS may show a developer warning.
 
 ### Windows
 
-Download `NeuroEdit-v1.2.2-Windows-Setup.exe` from the release page on a
-Windows PC. If SmartScreen warns, choose `More info` -> `Run anyway`, then follow
-the installer.
+Download the [Windows installer](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-Windows-Setup.exe).
+The installer is unsigned and Windows may show a SmartScreen warning.
+
+### Verify a download
+
+GitHub Actions signs an attestation linking each file to its build. To verify
+the disk image with GitHub CLI, run this in the download folder. For the ZIP
+or Windows installer, substitute its filename.
+
+```sh
+gh attestation verify NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.dmg --repo v7sm25qk5v-ui/NeuroEdit --source-ref refs/tags/v1.3.0-alpha.1
+```
 
 The Windows installer is built by CI from the same source as macOS. Runtime UI
 verification on Windows is still pending; testers should capture toolbar
@@ -84,7 +92,7 @@ saves your work and reopens the same saved project after restarting. Checks only
 contact GitHub when requested; project media stays local.
 
 Builds from v0.5.19-alpha onward include the updater and can update to
-v1.2.2 in the app. Older versions must install manually once.
+v1.3.0-alpha.1 in the app. Older versions must install manually once.
 On macOS, a read-only running copy can update a single identical writable copy
 in `/Applications` or `~/Applications`. Older updater builds may still require
 a one-time manual installation if macOS translocates them. Source checkouts and

@@ -1,0 +1,89 @@
+{
+  "tag": "v1.3.0-alpha.1",
+  "release_id": 479245756,
+  "release_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.1",
+  "published_at": "2026-12-12T07:11:22Z",
+  "verified_at": "2026-12-12T07:12:21.417132+00:00",
+  "source_commit": "82717b353ccffc4b6c3d777429365c70c5ae6e0c",
+  "annotated_tag_object": "6b38b332a02e089457ab79b9a02686e45ef7cfaf",
+  "latest_tag": "v1.3.0-alpha.1",
+  "sidebar_verified": true,
+  "readme_and_release_notes_verified": true,
+  "tagged_workflow": {
+    "id": 48943451632,
+    "conclusion": "success",
+    "macos_passed": 1033,
+    "macos_pytest_seconds": 251.44,
+    "attempt": 2,
+    "first_attempt": "GitHub stopped the macOS job at 15 minutes while the MPG cancellation test waited for import. Publication was skipped."
+  },
+  "main_workflow": {
+    "id": 48932149658,
+    "conclusion": "success",
+    "macos_passed": 1033,
+    "macos_pytest_seconds": 211.21
+  },
+  "windows_required_passed": 5,
+  "windows_informational": {
+    "tagged": {
+      "passed": 1006,
+      "failed": 19,
+      "skipped": 8,
+      "new_failures_vs_v1_2_2": []
+    },
+    "main": {
+      "passed": 1006,
+      "failed": 19,
+      "skipped": 8,
+      "new_failures_vs_v1_2_2": []
+    }
+  },
+  "provenance": {
+    "url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/attestations/80197962",
+    "source_ref": "refs/tags/v1.3.0-alpha.1",
+    "signer_workflow": "v7sm25qk5v-ui/NeuroEdit/.github/workflows/build.yml"
+  },
+  "assets": [
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.dmg",
+      "size": 131188318,
+      "state": "uploaded",
+      "digest": "sha256:5a194a7901c468279c3110f8fa50e449d69080fc0c58fd455ac0cc323c55fe51",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.dmg",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.zip",
+      "size": 117765219,
+      "state": "uploaded",
+      "digest": "sha256:451296ee72fea529fcc502087e5fca63ed81c796d51f89f20be017be68ababf7",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.zip",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.1-Windows-Setup.exe",
+      "size": 100476314,
+      "state": "uploaded",
+      "digest": "sha256:a9e0724017229da3931ab11e522d00b90987dc4795f2cdf978119613813310f3",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.1/NeuroEdit-v1.3.0-alpha.1-Windows-Setup.exe",
+      "public_download_http_status": 200,
+      "sha256_and_attestation_verified": true
+    }
+  ],
+  "updater": {
+    "from": "v1.2.2",
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "public_metadata_parsed": true
+  },
+  "verification_scope": "Public downloads, digests, signed build attestations, DMG checksum, ZIP app signature and version. macOS arm64 ad-hoc signed without notarization. Windows unsigned. Native installation, update and restart were not tested.",
+  "local_rechecks": {
+    "mpg_cancellation_passes": 10,
+    "clean_tag_macos_passed": 1033,
+    "clean_tag_pytest_seconds": 110.76
+  }
+}

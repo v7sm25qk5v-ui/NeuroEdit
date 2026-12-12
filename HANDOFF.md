@@ -1,5 +1,12 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-12 — NeuroEdit 1.3.0 alpha 1 published
+
+- [v1.3.0-alpha.1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.1) ships the surgeon workspace, guided PHI review, timeline improvements, project preservation and export fixes from `82717b3`. The README, GitHub Latest and Releases sidebar point to this alpha.
+- [Release CI](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/48943451632) passed after a macOS retry. The first job timed out while waiting for MPG import cancellation. That test passed 10 local repeats. All 1,033 tests passed from a clean local copy of the tag and again on the hosted retry. The original timeout remains unexplained. Windows passed five required checks. Its broader suite had 1,006 passes, 19 previously failing tests and eight skips.
+- [Signed build provenance](https://github.com/v7sm25qk5v-ui/NeuroEdit/attestations/80197962) verified against the tag, source commit and workflow for all three public downloads. The Apple Silicon app is ad-hoc signed without Developer ID or notarization. Windows is unsigned.
+- [Verification record](desktop/docs/releases/v1.3.0-alpha.1-verification.json) includes public SHA-256 hashes. The updater selected the Mac ZIP and Windows installer from 1.2.2. Native installation and update restart remain untested. The public builds downloaded for verification are in `desktop/release/published-v1.3.0-alpha.1/`.
+
 ## 2026-12-01 — NeuroEdit 1.2.2 published
 
 - Published [v1.2.2](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.2)
