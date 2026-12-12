@@ -13,7 +13,7 @@ from PySide6.QtGui import QImage, QMouseEvent, QPainter
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import QApplication
 
-from neuroedit_desktop.exporter import AudioSource, ExportSettings, ProjectExporter
+from neuroedit_desktop.exporter import AudioSource, ExportError, ExportSettings, ProjectExporter
 from neuroedit_desktop.models import (
     Annotation,
     AudioTrack,
@@ -493,6 +493,7 @@ def test_export_warning_ignores_inactive_audio_tracks(tmp_path, monkeypatch):
         return False
 
     monkeypatch.setattr(exporter, "_find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(exporter, "_check_video_source_bounds", lambda: None)
     monkeypatch.setattr(exporter, "_has_audio_stream", has_audio_stream)
     monkeypatch.setattr(exporter, "_encode_timeline_segments", _write_final_video)
 
@@ -508,7 +509,7 @@ def _write_final_video(_ffmpeg, _tmp_dir, _duration, final_path=None):
     return [final_path]
 
 
-def test_export_warns_when_active_audio_has_no_readable_stream(tmp_path, monkeypatch):
+def test_export_stops_when_active_audio_has_no_readable_stream(tmp_path, monkeypatch):
     clip = tmp_path / "clip.mp4"
     audio = tmp_path / "voice.m4a"
     clip.write_bytes(b"video")
@@ -529,11 +530,12 @@ def test_export_warns_when_active_audio_has_no_readable_stream(tmp_path, monkeyp
     )
 
     monkeypatch.setattr(exporter, "_find_ffmpeg", lambda: "ffmpeg")
-    monkeypatch.setattr(exporter, "_audio_sources", lambda _ffmpeg: [])
-    monkeypatch.setattr(exporter, "_encode_timeline_segments", _write_final_video)
+    monkeypatch.setattr(exporter, "_check_video_source_bounds", lambda: None)
+    monkeypatch.setattr(exporter, "_has_audio_stream", lambda path, _ffmpeg: False)
 
-    assert exporter.export() == ["No readable audio streams were found, so the MP4 is silent."]
-    assert (tmp_path / "export.mp4").read_bytes() == b"visual"
+    with pytest.raises(ExportError, match="Narration"):
+        exporter.export()
+    assert not (tmp_path / "export.mp4").exists()
 
 
 def test_export_rejects_missing_slide_image_source(tmp_path):

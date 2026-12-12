@@ -286,7 +286,7 @@ QPushButton[role="panelTab"] {{
     background: transparent;
     border: 1px solid transparent;
     color: {t.text_secondary};
-    padding: 5px 9px;
+    padding: 5px 7px;
 }}
 
 QPushButton[role="panelTab"]:hover {{

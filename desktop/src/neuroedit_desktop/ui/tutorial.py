@@ -447,8 +447,9 @@ class TutorialOverlay(QWidget):
         if self.read_only:
             event.accept()
             return
-        if self._target_rect.contains(event.pos()):
-            w = self._real_widget_at(event.pos())
+        pos = event.position().toPoint()
+        if self._target_rect.contains(pos):
+            w = self._real_widget_at(pos)
             if w is not None:
                 self._drag_target = w
                 self._forward_mouse(w, event)
@@ -471,8 +472,9 @@ class TutorialOverlay(QWidget):
         event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        if not self.read_only and self._target_rect.contains(event.pos()):
-            w = self._real_widget_at(event.pos())
+        pos = event.position().toPoint()
+        if not self.read_only and self._target_rect.contains(pos):
+            w = self._real_widget_at(pos)
             if w is not None:
                 self._forward_mouse(w, event)
                 w.setFocus()
@@ -621,21 +623,17 @@ def build_default_steps(window) -> list[TutorialStep]:
             practice_mode=True,
         ),
         TutorialStep(
-            title="Name the Annotation",
-            body=(
-                "Click the label field and type a short name, such as 'tumor' or "
-                "'practice target'. New shapes will use this label."
-            ),
-            target_resolver=lambda: getattr(window, "label_input", None),
+            title="Choose the Rectangle Tool",
+            body="Click Box to show the drawing controls and label field.",
+            target_resolver=lambda: _tool("rect"),
+            on_enter=_prepare_label,
             practice_mode=True,
         ),
         TutorialStep(
-            title="Choose the Rectangle Tool",
-            body=(
-                "Click the Rectangle tool. The next step will draw directly on the video."
-            ),
-            target_resolver=lambda: _tool("rect"),
-            on_enter=_prepare_label,
+            title="Name the Annotation",
+            body="Type a short name for the anatomy you want to highlight in the label field.",
+            target_resolver=lambda: getattr(window, "label_input", None),
+            on_enter=_set_tool("rect"),
             practice_mode=True,
         ),
         TutorialStep(
@@ -733,6 +731,14 @@ def build_default_steps(window) -> list[TutorialStep]:
             target_resolver=lambda: getattr(getattr(window, "timeline", None), "marker_btn", None),
             placement="above",
             practice_mode=True,
+        ),
+        TutorialStep(
+            title="Check for patient identifiers",
+            body=(
+                "Review PHI takes you through each section. Use Redact to cover identifiers "
+                "in the image. Listen to narration and check caption text separately."
+            ),
+            target_resolver=lambda: getattr(window, "review_btn", None),
         ),
         TutorialStep(
             title="Export When Ready",

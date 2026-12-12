@@ -10,10 +10,12 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from neuroedit_desktop.models import ProjectState
 from neuroedit_desktop.project_copy import is_dataless
+from neuroedit_desktop.video_probe import probe_video
 
 
 @dataclass(frozen=True)
@@ -112,7 +114,10 @@ def snap_fps(fps: float | None) -> int | None:
     return 60 if fps > 60 else DEFAULT_FPS
 
 
-_fps_cache: dict[tuple[str, int, int], float | None] = {}
+@lru_cache(maxsize=256)
+def _cached_fps(path: Path, size: int, mtime_ns: int) -> float | None:
+    probe = probe_video(path)
+    return probe.fps if probe else None
 
 
 def source_fps(path: Path) -> float | None:
@@ -124,23 +129,7 @@ def source_fps(path: Path) -> float | None:
         return None
     if is_dataless(path):
         return None
-    key = (str(path), stat.st_size, stat.st_mtime_ns)
-    if key in _fps_cache:
-        return _fps_cache[key]
-    fps: float | None = None
-    try:
-        import cv2  # noqa: PLC0415
-
-        cap = cv2.VideoCapture(str(path))
-        try:
-            if cap.isOpened():
-                fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) or None
-        finally:
-            cap.release()
-    except Exception:  # noqa: BLE001 - a probe failure just means "unknown"
-        fps = None
-    _fps_cache[key] = fps
-    return fps
+    return _cached_fps(path, stat.st_size, stat.st_mtime_ns)
 
 
 def automatic_fps(

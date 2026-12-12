@@ -160,7 +160,7 @@ def test_preflight_marker_warning_ignores_stale_inactive_audio_duration():
     assert not any("chapter markers" in warning for warning in warnings)
 
 
-def test_export_sheet_blocks_until_required_checked(app):
+def test_export_sheet_blocks_until_required_checked(app, writable_export_folder):
     project = _project_with_media()
     dialog = ExportDialog(project)
     ok = dialog.export_button
@@ -180,7 +180,7 @@ def test_export_sheet_blocks_until_required_checked(app):
     assert project.audio_reviewed_for_phi is False
 
 
-def test_export_sheet_prefills_from_project(app):
+def test_export_sheet_prefills_from_project(app, writable_export_folder):
     project = _project_with_media()
     project.phi_review_confirmed = True
     project.deidentified_confirmed = True

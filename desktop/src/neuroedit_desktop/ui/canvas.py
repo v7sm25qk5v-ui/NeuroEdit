@@ -19,7 +19,9 @@ from PySide6.QtGui import (
 )
 from PySide6.QtMultimedia import QVideoFrame
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
-from PySide6.QtWidgets import QFrame, QGraphicsObject, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QWidget
+from PySide6.QtWidgets import (
+    QFrame, QGraphicsObject, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QLabel, QVBoxLayout, QWidget,
+)
 
 from neuroedit_desktop import diagnostics
 from neuroedit_desktop.annotation_label import annotation_label_layout, paint_annotation_label
@@ -742,6 +744,12 @@ class VideoGraphicsView(QGraphicsView):
         self.setBackgroundBrush(QBrush(QColor("#000000")))
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.drop_prompt = QLabel("Drop video or images here")
+        self.drop_prompt.setStyleSheet("color: #dedede; background: transparent;")
+        self.drop_prompt.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        preview_layout = QVBoxLayout(self.viewport())
+        preview_layout.addWidget(self.drop_prompt, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.drop_prompt.setVisible(not (project.clips or project.slides))
 
         self.video_item = QGraphicsVideoItem()
         self.video_item.setSize(QSizeF(1920, 1080))
@@ -1010,6 +1018,7 @@ class VideoGraphicsView(QGraphicsView):
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
 
     def set_project(self, project: ProjectState) -> None:
+        self.drop_prompt.setVisible(not (project.clips or project.slides))
         self.annotation_item.set_project(project)
         self.annotation_item.set_preview(None)
 

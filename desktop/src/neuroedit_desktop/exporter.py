@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, Literal, TypeVar, cast
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -24,10 +24,12 @@ from neuroedit_desktop.export_plan import estimate_output_bytes, video_bitrate_b
 from neuroedit_desktop.models import Annotation, AudioTrack, ProjectState, Slide, VideoClip
 from neuroedit_desktop.project_copy import CHUNK_BYTES, SPACE_MARGIN_BYTES, format_bytes, is_dataless
 from neuroedit_desktop.stills import read_upright_image
+from neuroedit_desktop.video_probe import VideoProbe, probe_video
 
 
 ProgressCallback = Callable[[int, str], None]
 CancelCallback = Callable[[], bool]
+ImageBuffer = TypeVar("ImageBuffer", np.ndarray, QImage)
 
 _ffmpeg_cache: list[str | None] = []
 
@@ -203,6 +205,18 @@ class ExportError(RuntimeError):
         self.details = details
 
 
+class _VideoToolboxUnavailable(ExportError):
+    pass
+
+
+def _check_video_encoder(cmd: list[str], stderr: str) -> None:
+    if "h264_videotoolbox" in cmd and any(
+        phrase in stderr.lower()
+        for phrase in ("cannot create compression session", "could not create compression session")
+    ):
+        raise _VideoToolboxUnavailable("The hardware video encoder could not start.", stderr)
+
+
 _NO_SPACE_MARKERS = ("no space left on device", "disk quota exceeded")
 _PERMISSION_MARKERS = ("permission denied", "operation not permitted", "read-only file system")
 _UNREADABLE_MARKERS = (
@@ -314,6 +328,10 @@ _MIN_EMIT_INTERVAL_S = 0.1
 
 
 class ProjectExporter:
+    _MAX_OPEN_CAPTURES = 2
+    _IMAGE_CACHE_BYTES = 32 * 1024 * 1024  # each of the still and overlay caches
+    _IMAGE_CACHE_ITEMS = 32
+
     def __init__(
         self,
         project: ProjectState,
@@ -331,6 +349,7 @@ class ProjectExporter:
         self._image_cache: dict[str, np.ndarray] = {}
         self._qt_image_cache: dict[str, QImage] = {}
         self._audio_probe_cache: dict[str, bool] = {}
+        self._software_encoder_only = False
         self._last_pct = 0
         self._last_emit = 0.0
         self._timeline_total = 0.0
@@ -392,7 +411,13 @@ class ProjectExporter:
             ffmpeg = self._find_ffmpeg()
             self._report(0, "Checking the export…", force=True)
             self._hydrate_sources(sources)
+            self._check_video_source_bounds()
             audio_sources = self._audio_sources(ffmpeg) if ffmpeg else []
+            if not ffmpeg and (self._active_audio_tracks() or self._keeps_original_audio()):
+                raise ExportError(
+                    "FFmpeg is needed to export the selected audio. Reinstall NeuroEdit "
+                    "or choose a video-only export."
+                )
             self._check_destination(output_path)
             self._check_free_space(output_path, duration, bool(audio_sources))
             self._band_end = _AUDIO_BAND_END if audio_sources else _VIDEO_BAND_END
@@ -401,11 +426,23 @@ class ProjectExporter:
                     self._partial_output(output_path) as partial:
                 if ffmpeg:
                     direct = None if audio_sources else partial
-                    segment_paths = self._encode_timeline_segments(ffmpeg, Path(tmp_dir), duration, direct)
+                    try:
+                        segment_paths = self._encode_timeline_segments(
+                            ffmpeg, Path(tmp_dir), duration, direct
+                        )
+                    except _VideoToolboxUnavailable:
+                        if self.cancelled():
+                            raise ExportCancelled() from None
+                        # Restart all segments. The join copies the encoded stream
+                        # and must not splice together different encoder settings.
+                        self._software_encoder_only = True
+                        self._release_captures()
+                        self._report(self._last_pct, "Retrying with software encoding…", force=True)
+                        segment_paths = self._encode_timeline_segments(
+                            ffmpeg, Path(tmp_dir), duration, direct
+                        )
                     if segment_paths != [partial]:
                         self._assemble_final(segment_paths, partial, audio_sources, ffmpeg, Path(tmp_dir), duration)
-                    if not audio_sources and self._active_audio_tracks():
-                        warnings.append("No readable audio streams were found, so the MP4 is silent.")
                 else:
                     tmp_video = Path(tmp_dir) / "visual.mp4"
                     self._encode_video_with_opencv(tmp_video, duration, cv2)
@@ -423,6 +460,30 @@ class ProjectExporter:
             raise friendly from exc
         finally:
             self._release_captures()
+            self._image_cache.clear()
+            self._qt_image_cache.clear()
+            self._audio_probe_cache.clear()
+
+    def _check_video_source_bounds(self) -> None:
+        checked: dict[str, VideoProbe] = {}
+        for clip in self.project.clips:
+            if clip.media_type != "video" or clip.display_duration <= 0:
+                continue
+            if self.cancelled():
+                raise ExportCancelled()
+            if clip.path not in checked:
+                probe = probe_video(Path(clip.path))
+                if probe is None:
+                    raise ExportError(
+                        f"“{clip.name}” can't be read. It may be damaged or still copying.",
+                        f"Could not read video timing or dimensions for {clip.path}",
+                    )
+                checked[clip.path] = probe
+            if not checked[clip.path].covers(clip.trim_end):
+                raise ExportError(
+                    f"“{clip.name}” ends before its saved trim point. "
+                    "Relink the original clip or shorten the trim and try again."
+                )
 
     @contextmanager
     def _partial_output(self, output_path: Path):
@@ -655,7 +716,7 @@ class ProjectExporter:
             add(ann.frame_time)
             ann_end = duration if ann.ann_duration == 0 else ann.frame_time + ann.ann_duration
             add(ann_end)
-            if ann.type == "redact" and ann.visible and ann.ann_duration != 0:
+            if ann.type in ("redact", "mask", "tracked-mask") and ann.visible and ann.ann_duration != 0:
                 # Visibility includes the endpoint. Isolate its output frame so
                 # later unredacted footage can still use the fast path.
                 add(ann_end + 1 / self.settings.fps)
@@ -689,11 +750,9 @@ class ProjectExporter:
             return True
         if cue_at_time(self._caption_cues, mid) is not None:
             return True
-        # Redactions must never be decided by a single midpoint sample: a sub-frame
-        # window that the boundary dedup collapsed could otherwise slip past and let
-        # the original PHI frame stream-copy through. Force render on ANY interval
-        # overlap.
-        if self._redaction_overlaps(start, end):
+        # A sub-frame mask or redaction can survive boundary deduplication
+        # without reaching the midpoint. Render any potentially covered frame.
+        if self._mask_or_redaction_overlaps(start, end):
             return True
         clip_end = clip.start_time + clip.display_duration
         in_fade_in = clip.fade_in > 0 and start < clip.start_time + clip.fade_in
@@ -703,9 +762,9 @@ class ProjectExporter:
     def _has_visible_annotation(self, time_s: float) -> bool:
         return any(ann.is_visible_at(time_s) for ann in self.project.annotations)
 
-    def _redaction_overlaps(self, start: float, end: float) -> bool:
+    def _mask_or_redaction_overlaps(self, start: float, end: float) -> bool:
         for ann in self.project.annotations:
-            if ann.type != "redact" or not ann.visible:
+            if ann.type not in ("redact", "mask", "tracked-mask") or not ann.visible:
                 continue
             r_start = ann.frame_time
             r_end = math.inf if ann.ann_duration == 0 else ann.frame_time + ann.ann_duration
@@ -746,14 +805,14 @@ class ProjectExporter:
         if segment.clip is None:
             raise RuntimeError("Video segment is missing its source clip.")
         source_start = segment.clip.trim_start + max(0.0, segment.start - segment.clip.start_time)
+        frame_count = self._frame_number(segment.end) - self._frame_number(segment.start)
         vf = (
+            # Convert the frame rate before scaling, which can drop the last
+            # frame's duration. Allow one source frame for fractional cuts.
+            "tpad=stop_mode=clone:stop=1,"
+            f"fps={self.settings.fps}:eof_action=pass,"
             f"scale={self.settings.width}:{self.settings.height}:force_original_aspect_ratio=decrease,"
             f"pad={self.settings.width}:{self.settings.height}:(ow-iw)/2:(oh-ih)/2,"
-            f"fps={self.settings.fps},"
-            # If the probed duration overestimates the stream, hold the last
-            # frame so -frames:v below still yields the full segment. (Placed
-            # before setpts: after it the padded frames are dropped.)
-            f"tpad=stop_mode=clone:stop_duration={segment.duration + 1:.3f},"
             "format=yuv420p,setpts=PTS-STARTPTS"
         )
         cmd = [
@@ -762,6 +821,7 @@ class ProjectExporter:
             "-hide_banner",
             "-loglevel",
             "error",
+            "-xerror",
             "-ss",
             f"{source_start:.9f}",
             "-i",
@@ -777,7 +837,7 @@ class ProjectExporter:
             "-r",
             str(self.settings.fps),
             "-frames:v",
-            str(self._frame_number(segment.end) - self._frame_number(segment.start)),
+            str(frame_count),
             "-an",
             *self._encoder_args(ffmpeg),
             "-pix_fmt",
@@ -790,6 +850,7 @@ class ProjectExporter:
             "FFmpeg video segment export failed",
             on_progress=self._timeline_reporter(segment, start_frac, end_frac),
             clip=segment.clip,
+            expected_frames=frame_count,
         )
 
     def _output_args(self, final: bool) -> list[str]:
@@ -888,6 +949,7 @@ class ProjectExporter:
                 pass
             stderr_file.close()
         if ret != 0 or encoder_died:
+            _check_video_encoder(cmd, stderr)
             raise _error_from_text(stderr, "FFmpeg video export failed")
 
     def _concat_video_segments(
@@ -902,7 +964,7 @@ class ProjectExporter:
             self._assemble_final(segment_paths, partial, [], ffmpeg, tmp_dir, self._timeline_total)
 
     def _encoder_args(self, ffmpeg: str) -> list[str]:
-        if self._has_encoder(ffmpeg, "h264_videotoolbox"):
+        if not self._software_encoder_only and self._has_encoder(ffmpeg, "h264_videotoolbox"):
             return ["-c:v", "h264_videotoolbox", "-b:v", self._hardware_bitrate(), "-allow_sw", "1"]
         return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(self.settings.crf)]
 
@@ -956,6 +1018,7 @@ class ProjectExporter:
         *,
         on_progress: Callable[[float], None] | None = None,
         clip: VideoClip | None = None,
+        expected_frames: int | None = None,
     ) -> None:
         """Run ffmpeg to completion, polling Cancel and reporting `-progress`.
 
@@ -973,10 +1036,13 @@ class ProjectExporter:
             stderr_file.close()
             raise
         latest = [0.0]
+        frames_written = [0]
 
         def read_progress() -> None:
             try:
                 for line in proc.stdout:  # type: ignore[union-attr]
+                    if line.startswith("frame="):
+                        frames_written[0] = int(line.split("=", 1)[1])
                     seconds = _parse_progress_seconds(line)
                     if seconds is not None:
                         latest[0] = seconds
@@ -997,6 +1063,12 @@ class ProjectExporter:
                         on_progress(latest[0])
             reader.join(timeout=2)
             if proc.returncode == 0:
+                if expected_frames is not None and frames_written[0] != expected_frames:
+                    label = clip.name if clip is not None else "Source video"
+                    raise ExportError(
+                        f"“{label}” ended before all requested frames could be exported.",
+                        f"Expected {expected_frames} frames, encoded {frames_written[0]}.",
+                    )
                 if on_progress is not None:
                     on_progress(float("inf"))
                 return
@@ -1009,6 +1081,7 @@ class ProjectExporter:
             if proc.stdout is not None:
                 proc.stdout.close()
             stderr_file.close()
+        _check_video_encoder(cmd, stderr)
         raise _error_from_text(
             stderr or "unknown error",
             failure_prefix,
@@ -1066,7 +1139,10 @@ class ProjectExporter:
         if clip is not None:
             clip_frame = self._frame_for_clip(clip, time_s)
             if clip_frame is None:
-                raise RuntimeError(f"Could not render source media for clip: {clip.name}")
+                raise ExportError(
+                    f"“{clip.name}” can't be decoded at {_clock(time_s)} on the timeline. "
+                    "Check the source file or trim around the damaged footage."
+                )
             source_size = (clip_frame.shape[1], clip_frame.shape[0])
             source_rect = self._fitted_source_rect(*source_size)
             frame = self._fit_frame(clip_frame)
@@ -1093,7 +1169,7 @@ class ProjectExporter:
         import cv2  # noqa: PLC0415
 
         if clip.media_type == "image":
-            cached = self._image_cache.get(clip.path)
+            cached = self._image_cache.pop(clip.path, None)
             if cached is None:
                 # Same decoder as the preview, so the picture (and therefore
                 # every label and redaction on it) has the same orientation.
@@ -1107,22 +1183,32 @@ class ProjectExporter:
                 cached = rows[:, : image.width() * 3].reshape(
                     (image.height(), image.width(), 3)
                 ).copy()
+                self._remember_image(self._image_cache, clip.path, cached)
+            else:
                 self._image_cache[clip.path] = cached
             return cached
 
-        cap = self._captures.get(clip.path)
+        cap = self._captures.pop(clip.path, None)
         if cap is None:
+            if len(self._captures) >= self._MAX_OPEN_CAPTURES:
+                oldest = next(iter(self._captures))
+                self._captures.pop(oldest).release()
+                self._video_states.pop(oldest)
             cap = cv2.VideoCapture(clip.path)
-            self._captures[clip.path] = cap
+            probe = VideoProbe.from_capture(cap)
+            if probe is None:
+                cap.release()
+                return None
             self._video_states[clip.path] = {
                 "last_time_s": None,
                 "last_frame": None,
                 "last_source_time": None,
-                "cfr": None,
-                "fps": float(cap.get(cv2.CAP_PROP_FPS) or 0.0),
+                "cfr": True,
+                "probe": probe,
                 "last_index": None,
                 "next_index": None,
             }
+        self._captures[clip.path] = cap
 
         state = self._video_states[clip.path]
         local_s = max(0.0, clip.source_time_at(max(time_s, clip.start_time)))
@@ -1135,10 +1221,15 @@ class ProjectExporter:
         # yields must carry the timestamp index / fps. The first frame that does
         # not (a variable-frame-rate file) switches this file to seek-per-frame
         # for good, and that frame is fetched again the old way.
-        fps = float(state["fps"])  # type: ignore[arg-type]
-        if state["cfr"] is None:
-            state["cfr"] = fps > 0
+        probe = cast(VideoProbe, state["probe"])
+        fps = probe.fps
         index = int(local_s * fps + 0.5) if state["cfr"] else None
+        seek_s = local_s
+        if index is not None and index >= probe.frame_count and probe.covers(local_s):
+            # A high export frame rate or slow-motion clip needs to repeat
+            # the final valid source frame until its display interval ends.
+            index = probe.frame_count - 1
+            seek_s = index / fps
         if index is not None and state["last_index"] == index and state["last_frame"] is not None:
             state["last_time_s"] = local_s
             return state["last_frame"]  # type: ignore[return-value]
@@ -1151,25 +1242,27 @@ class ProjectExporter:
         read_forward = ahead is not None and 0 <= ahead <= max_grabs
         if read_forward:
             for _ in range(ahead):  # type: ignore[arg-type]
-                cap.grab()
+                if not cap.grab():
+                    return None
         else:
             # Frame indices derived from an average FPS select the wrong source frame
             # for VFR recordings. Seek by the media timestamp for every rendered frame.
-            cap.set(cv2.CAP_PROP_POS_MSEC, local_s * 1000.0)
+            if not cap.set(cv2.CAP_PROP_POS_MSEC, seek_s * 1000.0):
+                return None
         ok, frame_bgr = cap.read()
         source_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if ok else None
         if source_ms is not None and index is not None and abs(source_ms - index * 1000.0 / fps) > 1.0:
             state["cfr"] = False
             index = None
             if read_forward:
-                cap.set(cv2.CAP_PROP_POS_MSEC, local_s * 1000.0)
+                if not cap.set(cv2.CAP_PROP_POS_MSEC, local_s * 1000.0):
+                    return None
                 ok, frame_bgr = cap.read()
                 source_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if ok else None
         if not ok or frame_bgr is None:
             state["next_index"] = None
             state["last_index"] = None
-            cached = state.get("last_frame")
-            return cached if isinstance(cached, np.ndarray) else None
+            return None
         rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         state["last_time_s"] = local_s
         state["last_frame"] = rgb
@@ -1177,6 +1270,31 @@ class ProjectExporter:
         state["last_index"] = index
         state["next_index"] = None if index is None else index + 1
         return rgb
+
+    def _remember_image(
+        self, cache: dict[str, ImageBuffer], path: str, image: ImageBuffer
+    ) -> None:
+        def byte_size(item: np.ndarray | QImage) -> int:
+            return item.sizeInBytes() if isinstance(item, QImage) else item.nbytes
+
+        size = byte_size(image)
+        if size > self._IMAGE_CACHE_BYTES:
+            return
+        remaining = sum(byte_size(item) for item in cache.values())
+        while remaining + size > self._IMAGE_CACHE_BYTES or len(cache) >= self._IMAGE_CACHE_ITEMS:
+            remaining -= byte_size(cache.pop(next(iter(cache))))
+        cache[path] = image
+
+    def _read_overlay_image(self, path: str, label: str) -> QImage:
+        image = self._qt_image_cache.pop(path, None)
+        if image is None:
+            image = QImage(path)
+            if image.isNull():
+                raise ExportError(f"{label} can't be read. Restore or replace it before exporting.", path)
+            self._remember_image(self._qt_image_cache, path, image)
+        else:
+            self._qt_image_cache[path] = image
+        return image
 
     def _fitted_source_rect(self, src_w: int, src_h: int) -> QRectF:
         scale = min(self.settings.width / src_w, self.settings.height / src_h)
@@ -1218,34 +1336,35 @@ class ProjectExporter:
             int(frame.strides[0]),
             QImage.Format.Format_RGB888,
         ).copy()
-        painter = QPainter(qimage)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        with QPainter(qimage) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        if slide is not None:
-            self._paint_slide(painter, slide, width, height)
-        if include_annotations:
-            painter.save()
-            ann_w, ann_h = width, height
-            if source_rect is not None and source_size is not None:
-                # The preview paints overlays in the source's own pixel space
-                # (ui/canvas.py). Do the same here and map that space onto the
-                # fitted picture, so position, stroke weight, and text size all
-                # match the preview whatever the export size or aspect.
-                ann_w, ann_h = source_size
-                painter.translate(source_rect.topLeft())
-                painter.scale(source_rect.width() / ann_w, source_rect.height() / ann_h)
-            self._paint_annotations(painter, time_s, ann_w, ann_h)
-            painter.restore()
-        if include_fade:
-            self._paint_fade(painter, time_s, width, height)
-        # Captions paint over slides too (narration continues across them), but
-        # under redactions so a redaction can never be covered by caption text.
-        self._paint_captions(painter, time_s, width, height)
-        # Redactions burn last and unconditionally — even behind a full-frame slide —
-        # so a redaction placed over slide/still content is never skipped.
-        self._paint_redactions(painter, time_s, width, height, source_rect, redaction_time_s)
+            if slide is not None:
+                self._paint_slide(painter, slide, width, height)
+            if include_annotations:
+                painter.save()
+                ann_w, ann_h = width, height
+                if source_rect is not None and source_size is not None:
+                    # The preview paints overlays in the source's own pixel space
+                    # (ui/canvas.py). Do the same here and map that space onto the
+                    # fitted picture, so position, stroke weight, and text size all
+                    # match the preview whatever the export size or aspect.
+                    ann_w, ann_h = source_size
+                    painter.translate(source_rect.topLeft())
+                    painter.scale(source_rect.width() / ann_w, source_rect.height() / ann_h)
+                try:
+                    self._paint_annotations(painter, time_s, ann_w, ann_h)
+                finally:
+                    painter.restore()
+            if include_fade:
+                self._paint_fade(painter, time_s, width, height)
+            # Captions paint over slides too (narration continues across them), but
+            # under redactions so a redaction can never be covered by caption text.
+            self._paint_captions(painter, time_s, width, height)
+            # Redactions burn last and unconditionally — even behind a full-frame slide —
+            # so a redaction placed over slide/still content is never skipped.
+            self._paint_redactions(painter, time_s, width, height, source_rect, redaction_time_s)
 
-        painter.end()
         bits = qimage.bits()
         arr = np.frombuffer(bits, dtype=np.uint8).reshape((height, qimage.bytesPerLine()))
         return arr[:, : width * 3].reshape((height, width, 3)).copy()
@@ -1256,20 +1375,15 @@ class ProjectExporter:
 
         image_path = getattr(slide, "image_path", None)
         if image_path:
-            image = self._qt_image_cache.get(image_path)
-            if image is None:
-                image = QImage(image_path)
-                if not image.isNull():
-                    self._qt_image_cache[image_path] = image
-            if image is not None and not image.isNull():
-                source_w, source_h = image.width(), image.height()
-                scale = min(w / source_w, h / source_h)
-                target_w = source_w * scale
-                target_h = source_h * scale
-                painter.drawImage(
-                    QRectF((w - target_w) / 2, (h - target_h) / 2, target_w, target_h),
-                    image,
-                )
+            image = self._read_overlay_image(image_path, f"Image for slide “{slide.title}”")
+            source_w, source_h = image.width(), image.height()
+            scale = min(w / source_w, h / source_h)
+            target_w = source_w * scale
+            target_h = source_h * scale
+            painter.drawImage(
+                QRectF((w - target_w) / 2, (h - target_h) / 2, target_w, target_h),
+                image,
+            )
 
         family = slide.font_family or painter.font().family()
         title_rect = QRectF(slide.title_x * w, slide.title_y * h, slide.title_w * w, slide.title_h * h)
@@ -1345,14 +1459,16 @@ class ProjectExporter:
                 continue
             if ann.type == "redact":
                 continue  # burned opaque in _paint_redactions, last and on top
-            mask_path = ann.mask_path_at(time_s)
-            if ann.type in ("mask", "tracked-mask") and mask_path:
-                mask = QImage(mask_path)
-                if not mask.isNull():
-                    painter.save()
-                    painter.setOpacity(max(0.05, min(1.0, ann.opacity)))
-                    painter.drawImage(QRectF(0, 0, w, h), mask)
-                    painter.restore()
+            if ann.type in ("mask", "tracked-mask"):
+                mask_path = ann.mask_path_at(time_s)
+                label = f"Mask “{ann.label or 'Untitled'}” at {_clock(time_s)}"
+                if not mask_path:
+                    raise ExportError(f"{label} has no image. Restore or replace it before exporting.")
+                mask = self._read_overlay_image(mask_path, label)
+                painter.save()
+                painter.setOpacity(max(0.05, min(1.0, ann.opacity)))
+                painter.drawImage(QRectF(0, 0, w, h), mask)
+                painter.restore()
                 continue
             self._paint_annotation_shape(painter, ann, w, h)
 
@@ -1486,12 +1602,20 @@ class ProjectExporter:
                 return slide
         return None
 
+    def _keeps_original_audio(self) -> bool:
+        return (
+            not self.project.is_muted
+            and self.project.volume > 0
+            and not self.settings.mute_source_audio
+            and any(clip.media_type == "video" and clip.display_duration > 0 for clip in self.project.clips)
+        )
+
     def _audio_sources(self, ffmpeg: str | None) -> list[AudioSource]:
         if not ffmpeg:
             return []
         sources: list[AudioSource] = []
-        source_volume = 0.0 if self.project.is_muted else max(0.0, min(1.0, self.project.volume))
-        if source_volume > 0 and not self.settings.mute_source_audio:
+        source_volume = min(1.0, self.project.volume)
+        if self._keeps_original_audio():
             for clip in self.project.clips:
                 path = Path(clip.path)
                 if (
@@ -1510,12 +1634,14 @@ class ProjectExporter:
                             speed=clip.effective_speed,
                         )
                     )
-        for track in self.project.audio_tracks:
+        for track in self._active_audio_tracks():
             path = Path(track.path)
-            if track.duration <= 0 or track.volume <= 0 or not path.exists():
-                continue
-            if not self._has_audio_stream(path, ffmpeg):
-                continue
+            if not path.is_file() or not self._has_audio_stream(path, ffmpeg):
+                label = self._display_name(track.name, path)
+                raise ExportError(
+                    f"Audio track “{label}” can't be read. Relink it or mute it before exporting.",
+                    str(path),
+                )
             sources.append(
                 AudioSource(
                     path=path,
@@ -1534,8 +1660,7 @@ class ProjectExporter:
             return cached
         listing = self._probe_ffmpeg([ffmpeg, "-hide_banner", "-i", str(path)], 15)
         if listing is None:
-            self._audio_probe_cache[key] = False
-            return False
+            raise ExportError(f"Checking audio in “{path.name}” timed out. Try again.", key)
         # Only stream lines count: the banner also echoes the input file name.
         has_audio = _AUDIO_STREAM_LINE.search(listing) is not None
         self._audio_probe_cache[key] = has_audio
@@ -1567,7 +1692,7 @@ class ProjectExporter:
         The video is stream-copied (concat demuxer, or the single file), the
         audio is mixed from the original files, and +faststart is applied once.
         """
-        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+        cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-xerror"]
         if len(video_paths) == 1:
             cmd.extend(["-i", str(video_paths[0])])
         else:

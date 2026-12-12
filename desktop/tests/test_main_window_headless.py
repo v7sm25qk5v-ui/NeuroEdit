@@ -16,6 +16,7 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
+from neuroedit_desktop.video_probe import VideoProbe
 from neuroedit_desktop.models import Annotation, ProjectState, VideoClip, new_id
 from neuroedit_desktop.project_store import ProjectStore
 from neuroedit_desktop.sam_backend import SamBackend, SamBackendInfo
@@ -128,8 +129,8 @@ def test_startup_media_checks_restore_preview_before_later_slow_sources(
             reached_later_clip.set()
             continue_scan.wait(5)
             if replace_project:
-                return 0, 0, 0
-        return 5, 1920, 1080
+                return None
+        return VideoProbe(150, 1920, 1080, 30)
 
     monkeypatch.setattr(main_window_module, "probe_video", probe)
     win = MainWindow(defer_media=True)
@@ -166,6 +167,143 @@ def test_startup_media_checks_restore_preview_before_later_slow_sources(
         win.close()
         win.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_background_scan_checks_each_trim_after_undo(window, tmp_path, monkeypatch):
+    path = tmp_path / "shortened.mp4"
+    path.touch()
+    window.project.clips = [
+        VideoClip("a", str(path), "First", duration=2, trim_end=1),
+        VideoClip("b", str(path), "Second", duration=2, start_time=1, trim_start=1, trim_end=2),
+    ]
+    window._seed_history()
+    window.project.project_name = "New title"
+    window._push_history()
+    probes, reports = [], []
+    monkeypatch.setattr(main_window_module, "probe_video", lambda p: probes.append(p) or VideoProbe(30, 128, 72, 30))
+    monkeypatch.setattr(window, "_report_loaded_project_media", lambda _, items: reports.append(items))
+    monkeypatch.setattr(window, "_seek_global", lambda _: None)
+    window._start_restored_media_check("Open project")
+    window.undo()
+    for _ in range(100):
+        if reports:
+            break
+        QTest.qWait(10)
+    first, second = window.project.clips
+    assert reports == [[(second, "video ends before the saved trim point")]]
+    assert window._cached_clip_media_problem(first) is None
+    assert window._cached_clip_media_problem(second) == reports[0][0][1]
+    assert probes == [path]
+
+
+@pytest.mark.parametrize("from_recent", [False, True])
+def test_open_checks_media_in_background_and_discards_previous_results(
+    window, tmp_path, monkeypatch, from_recent,
+):
+    from threading import Event
+
+    first = ProjectStore.create(tmp_path / "First")
+    second = ProjectStore.create(tmp_path / "Second")
+    source = tmp_path / "slow.mp4"
+    source.touch()
+    first.save(ProjectState(
+        clips=[VideoClip("slow", str(source), "Slow", duration=1, trim_end=1)],
+    ))
+    second.save(ProjectState(project_name="Second"))
+    entered, release, timed_out = Event(), Event(), Event()
+
+    def probe(_path):
+        entered.set()
+        if not release.wait(3):
+            timed_out.set()
+        return None
+
+    monkeypatch.setattr(main_window_module, "probe_video", probe)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    try:
+        if from_recent:
+            window._open_recent_project(str(first.project_path))
+        else:
+            monkeypatch.setattr(
+                main_window_module.QFileDialog, "getOpenFileName",
+                lambda *_: (str(first.project_path), ""),
+            )
+            window._open_project()
+        assert window._startup_media_timer is not None
+        assert entered.wait(1)
+        window._seek_global(0)  # seeking before the worker replies must remain responsive
+        assert not timed_out.is_set()
+
+        window._open_recent_project(str(second.project_path))
+        release.set()
+        QTest.qWait(80)
+        assert window.project.project_name == "Second"
+        assert window._startup_media_timer is None
+        assert not window._media_problem_cache and not warnings
+    finally:
+        release.set()
+
+
+def test_background_autosave_reports_failure_and_retries(window, monkeypatch):
+    def fail(_data):
+        raise OSError("disk full")
+
+    window.project.project_name = "Retry me"
+    window._mark_project_metadata_dirty()
+    with monkeypatch.context() as patch:
+        patch.setattr(window.store, "save_data", fail)
+        window.autosave_timer.timeout.emit()
+        window._finish_pending_autosave(wait=True)
+    assert window.dirty and "disk full" in window.statusBar().currentMessage()
+    window.autosave_timer.timeout.emit()
+    for _ in range(100):
+        if not window.dirty:
+            break
+        QTest.qWait(10)
+    assert not window.dirty
+    assert ProjectStore.open(window.store.project_path)[1].project_name == "Retry me"
+
+
+@pytest.mark.parametrize("close_while_writing", [True, False])
+def test_background_autosave_preserves_newer_edits_and_close_flushes_them(
+    window, monkeypatch, close_while_writing,
+):
+    import json
+    from threading import Event, Timer
+
+    started, release = Event(), Event()
+    store = window.store
+    write = store.save_data
+    saved = []
+
+    def slow_write(data):
+        started.set()
+        if data["project_name"] == "First edit":
+            assert release.wait(3)
+        write(data)
+        saved.append(data["project_name"])
+
+    monkeypatch.setattr(store, "save_data", slow_write)
+    try:
+        window.project.project_name = "First edit"
+        window._mark_project_metadata_dirty()
+        window._autosave(background=True)
+        assert started.wait(1)
+        window.project.project_name = "Second edit"
+        window._mark_project_metadata_dirty()
+        if close_while_writing:
+            Timer(0.1, release.set).start()
+        else:
+            release.set()
+            window._finish_pending_autosave(wait=True)
+            assert window.dirty
+            assert saved == ["First edit"]
+        assert window.close()
+        assert saved == ["First edit", "Second edit"]
+        assert json.loads(store.project_path.read_text())["project_name"] == "Second edit"
+    finally:
+        release.set()
 
 
 def test_imovie_style_editing_shortcuts_are_wired(window, monkeypatch):
@@ -373,7 +511,7 @@ def test_multi_file_import_loads_preview_and_marks_dirty_once(window, tmp_path, 
     history_before = len(window._undo_stack)
     image_data = QImage(10, 10, QImage.Format.Format_RGB32)
     assert image_data.save(str(image))
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (1.0, 1920, 1080))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(30, 1920, 1080, 30))
     monkeypatch.setattr(window, "_load_active_clip", lambda: loaded.append("preview"))
 
     window._import_media_files([video, image])
@@ -452,7 +590,7 @@ def test_link_video_folder_keeps_external_paths_across_save(
             else ""
         ),
     )
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (1.0, 1920, 1080))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(30, 1920, 1080, 30))
     monkeypatch.setattr(window, "_load_active_clip", lambda: None)
 
     window._link_video_folder()
@@ -495,7 +633,7 @@ def test_import_probe_does_not_block_and_stale_results_are_discarded(window, tmp
     video = tmp_path / "recording.mov"
     def slow_probe(_path):
         time.sleep(0.2)
-        return (1.0, 1920, 1080)
+        return VideoProbe(30, 1920, 1080, 30)
     monkeypatch.setattr(main_window_module, "probe_video", slow_probe)
     ticks = []
     timer = QTimer(window)
@@ -858,6 +996,27 @@ def test_different_source_transition_seeks_even_if_load_is_synchronous(window, m
     assert window._pending_seek_ms is None
 
 
+def test_paused_seek_displays_first_frame_of_loaded_video(window, tmp_path):
+    import subprocess
+
+    from neuroedit_desktop.exporter import require_ffmpeg
+
+    path = tmp_path / "section.mp4"
+    subprocess.run([require_ffmpeg(), "-v", "error", "-f", "lavfi", "-i",
+                    "color=c=blue:s=160x90:r=30:d=1", "-c:v", "libx264", str(path)],
+                   check=True, timeout=20)
+    window.project.add_clip(path, 1, 160, 90)
+    window._invalidate_project_end_time()
+    window._seek_global(0)
+    sink = window.video_view.video_item.videoSink()
+    for _ in range(150):
+        if sink.videoFrame().isValid():
+            break
+        QTest.qWait(10)
+    assert sink.videoFrame().isValid()
+    assert not window._timeline_playing and window.project.current_time == 0
+
+
 def test_real_video_cuts_do_not_render_black_between_sources(window, tmp_path):
     import subprocess
     import time
@@ -941,6 +1100,37 @@ def test_magnetic_clip_reorder_is_one_undoable_edit(window, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("fps, extra, accepted", [(10, 0.04, True), (60, 0.02, False)])
+def test_source_bounds_agree_for_preview_relink_and_export(
+    window, tmp_path, monkeypatch, fps, extra, accepted,
+):
+    import subprocess
+
+    from neuroedit_desktop.export_plan import source_fps
+    from neuroedit_desktop.exporter import ExportError, ExportSettings, ProjectExporter, require_ffmpeg
+
+    source = tmp_path / "case.mp4"
+    subprocess.run([require_ffmpeg(), "-v", "error", "-f", "lavfi", "-i",
+                    f"color=s=64x64:r={fps}:d=1", "-c:v", "libx264", str(source)],
+                   check=True, timeout=20)
+    clip = window.project.add_clip(source, 1 + extra, 64, 64)
+    assert source_fps(source) == pytest.approx(fps)
+    assert (window._cached_clip_media_problem(clip) is None) == accepted
+    monkeypatch.setattr(window, "_load_active_clip", lambda: None)
+    assert (window._relink_reference(clip, "clip", source) is None) == accepted
+    output = tmp_path / "result.mp4"
+    settings = ExportSettings(output, 64, 64, 60, 20, "test", mute_source_audio=True)
+    exporter = ProjectExporter(window.project, settings)
+    monkeypatch.setattr(exporter, "_encoder_args", lambda _: ["-c:v", "libx264"])
+    if accepted:
+        assert exporter.export() == []
+        assert output.is_file()
+    else:
+        with pytest.raises(ExportError, match="trim point"):
+            exporter.export()
+        assert not output.exists()
+
+
 def test_relink_preserves_clip_state_undo_and_reopens(window, tmp_path, monkeypatch):
     missing = tmp_path / "missing.mov"
     replacement = tmp_path / "replacement.mov"
@@ -954,10 +1144,10 @@ def test_relink_preserves_clip_state_undo_and_reopens(window, tmp_path, monkeypa
     window.project.phi_review_progress = {clip.id: True}
     window._seed_history()
     monkeypatch.setattr(window, "_load_active_clip", lambda: None)
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (7.0, 300, 200))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(210, 300, 200, 30))
     assert window._relink_reference(clip, "clip", replacement)
     assert clip.path == str(missing)
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (12.0, 300, 200))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(360, 300, 200, 30))
     assert window._relink_reference(clip, "clip", replacement) is None
     assert (clip.id, clip.start_time, clip.trim_start, clip.trim_end, clip.source_out_limit) == (
         window.project.clips[0].id, 4, 2, 6, 8
@@ -979,7 +1169,7 @@ def test_import_cancel_discards_completed_items(window, tmp_path, monkeypatch):
     import time
     def slow_probe(_path):
         time.sleep(0.1)
-        return (1.0, 100, 100)
+        return VideoProbe(30, 100, 100, 30)
     monkeypatch.setattr(main_window_module, "probe_video", slow_probe)
     window._import_media_files([tmp_path / "a.mov", tmp_path / "b.mov"])
     QTest.qWait(130)
@@ -991,7 +1181,7 @@ def test_import_cancel_discards_completed_items(window, tmp_path, monkeypatch):
 def test_import_partial_failure_commits_successes_in_order(window, tmp_path, monkeypatch):
     paths = [tmp_path / name for name in ("a.mov", "bad.mov", "b.mov")]
     monkeypatch.setattr(main_window_module, "probe_video", lambda path: (
-        (0.0, 0, 0) if path.name == "bad.mov" else (1.0, 100, 100)
+        None if path.name == "bad.mov" else VideoProbe(30, 100, 100, 30)
     ))
     warnings = []
     monkeypatch.setattr(main_window_module.QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
@@ -1011,7 +1201,7 @@ def test_import_cancel_after_worker_result_before_delivery(window, tmp_path, mon
     finished_probe = threading.Event()
     def probe(_path):
         finished_probe.set()
-        return (1.0, 100, 100)
+        return VideoProbe(30, 100, 100, 30)
     monkeypatch.setattr(main_window_module, "probe_video", probe)
     window._import_media_files([tmp_path / "a.mov"])
     assert finished_probe.wait(2)
@@ -1028,7 +1218,7 @@ def test_close_during_import_discards_results(window, tmp_path, monkeypatch):
     def probe(_path):
         started.set()
         time.sleep(0.1)
-        return (1.0, 100, 100)
+        return VideoProbe(30, 100, 100, 30)
     monkeypatch.setattr(main_window_module, "probe_video", probe)
     window._import_media_files([tmp_path / "a.mov"])
     assert started.wait(2)
@@ -1046,7 +1236,7 @@ def test_relink_one_split_reference_preserves_default_source_extent(window, tmp_
     sibling = window.project.add_clip(old, duration=10, width=100, height=100)
     sibling.trim_start = 5
     monkeypatch.setattr(window, "_load_active_clip", lambda: None)
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (20.0, 100, 100))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(600, 100, 100, 30))
     assert window._relink_reference(first, "clip", new) is None
     assert first.effective_source_out_limit == 10
     assert sibling.path == str(old)
@@ -1083,7 +1273,7 @@ def test_import_final_preview_does_not_reprobe_on_ui_thread(window, tmp_path, mo
     def slow_probe(_path):
         calls.append(threading.get_ident())
         time.sleep(0.15)
-        return (1.0, 100, 100)
+        return VideoProbe(30, 100, 100, 30)
     monkeypatch.setattr(main_window_module, "probe_video", slow_probe)
     ticks = []
     timer = QTimer(window)
@@ -1104,7 +1294,7 @@ def test_relink_menu_repairs_the_selected_reference(window, tmp_path, monkeypatc
     second = window.project.add_clip(tmp_path / "second.mov", duration=5, width=100, height=100)
     replacement = tmp_path / "replacement.mov"
     replacement.touch()
-    monkeypatch.setattr(main_window_module, "probe_video", lambda _path: (6.0, 100, 100))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda _path: VideoProbe(180, 100, 100, 30))
     monkeypatch.setattr(window, "_load_active_clip", lambda: None)
     monkeypatch.setattr(main_window_module.QInputDialog, "getItem", lambda _parent, _title, _label, items, *_args: (items[1], True))
     monkeypatch.setattr(main_window_module.QFileDialog, "getOpenFileName", lambda *_args: (str(replacement), ""))

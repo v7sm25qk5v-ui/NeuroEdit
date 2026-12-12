@@ -93,28 +93,42 @@ class ExportWorkflowMixin:
         if self._export_is_running():
             self.statusBar().showMessage("An export is already running.", 4000)
             return
-        self._flush_pending_edits()  # an open slider/text edit belongs in this export's history
-        self.project.duration = self._project_end_time()
-        if self.project.duration <= 0 or (not self.project.clips and not self.project.slides):
-            QMessageBox.information(self, "Export", "Add at least one clip or slide before exporting.")
+        review = getattr(self, "_phi_review_panel", None)
+        if review is not None:
+            review.jump_btn.setFocus()
+            self.statusBar().showMessage("Finish or pause guided review to return to Export.", 4000)
             return
+        project = self.project
 
-        while True:
-            dialog = ExportDialog(self.project, self)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
-                break
-            if not dialog.guided_review_requested:
+        def show_sheet(previous: ExportDialog | None = None) -> None:
+            if self.project is not project or not self.isVisible() and previous is not None:
+                if previous is not None:
+                    previous.deleteLater()
                 return
-            # The guided review replaces the sheet; come back to it afterwards.
-            self._mark_dirty(history=False)  # the sheet saved its choices on the project
-            self._start_phi_review()
+            self._flush_pending_edits()
+            project.duration = self._project_end_time()
+            if project.duration <= 0 or (not project.clips and not project.slides):
+                if previous is not None:
+                    previous.deleteLater()
+                QMessageBox.information(self, "Export", "Add at least one clip or slide before exporting.")
+                return
+            dialog = ExportDialog(project, self)
+            if previous is not None:
+                dialog.restore_choices(previous)
+                previous.deleteLater()
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                dialog.apply_to_project(project)
+                dialog.save_preferences(project)
+                dialog.remember_folder()
+                self._mark_dirty(history=False)
+                self.refresh()
+                self._start_export(dialog.export_settings())
+            elif dialog.guided_review_requested:
+                self._start_phi_review(lambda: show_sheet(dialog))
+                return
+            dialog.deleteLater()
 
-        dialog.apply_to_project(self.project)
-        dialog.save_preferences(self.project)
-        dialog.remember_folder()
-        self._mark_dirty(history=False)
-        self.refresh()
-        self._start_export(dialog.export_settings())
+        show_sheet()
 
     def _show_export_history(self) -> None:
         ExportHistoryDialog(self._reveal_path, self).exec()

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 from test_main_window_headless import _wait_for_import, app, window  # noqa: F401,E402
 
+from neuroedit_desktop.video_probe import VideoProbe
 from neuroedit_desktop.models import ProjectState
 from neuroedit_desktop.ui import audio_panel
 from neuroedit_desktop.ui.audio_panel import AudioPanel
@@ -211,7 +212,7 @@ def test_split_clips_share_source_validation(app, tmp_path, monkeypatch):
 
     def probe(path):
         probes.append(path)
-        return (10, 160, 90) if path.read_bytes() == b"original" else (0, 0, 0)
+        return VideoProbe(300, 160, 90, 30) if path.read_bytes() == b"original" else None
 
     monkeypatch.setattr(main_window.time, "monotonic", clock)
     monkeypatch.setattr(main_window, "probe_video", probe)
@@ -240,7 +241,7 @@ def test_import_progress_dialog_is_window_modal_and_cancel_works(window, tmp_pat
     def probe(_path):
         started.set()
         time.sleep(0.2)
-        return (1.0, 100, 100)
+        return VideoProbe(30, 100, 100, 30)
 
     monkeypatch.setattr(main_window_module, "probe_video", probe)
     window._import_media_files([tmp_path / "a.mov"])

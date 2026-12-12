@@ -35,6 +35,44 @@ def test_filmstrip_uses_trimmed_source_times_in_the_visible_viewport(app):
         assert canvas._layout_filmstrip(view, zoom, videos, (), covers) == []
 
 
+def test_two_hour_timeline_caches_viewport_and_updates_redactions(app, monkeypatch):
+    project = ProjectState(zoom=80.0, clips=[
+        VideoClip(str(i), "/tmp/case.mp4", f"Cut {i}", duration=7200,
+                  start_time=10 * i, trim_start=10 * i, trim_end=10 * (i + 1))
+        for i in range(720)
+    ])
+    canvas = TimelineCanvas(project)
+    monkeypatch.setattr(canvas._thumbnails, "show", lambda _keys: None)
+    scroll = QScrollArea()
+    scroll.resize(800, 320)
+    scroll.setWidget(canvas)
+    scroll.show()
+    try:
+        app.processEvents()
+        scroll.horizontalScrollBar().setValue(3600 * 80)
+        app.processEvents()
+        cache = canvas._static_cache
+        assert cache is not None
+        assert cache.width() <= scroll.width() * cache.devicePixelRatio()
+        assert canvas._filmstrip_tiles
+        assert canvas._filmstrip_tiles[0][0][1] > 3_500_000
+        project.current_time = 3601
+        canvas.repaint(QRect(3601 * 80 + canvas.LABEL_W, 0, 16, canvas.height()))
+        assert canvas._static_cache is cache
+        # A relink changes no geometry, but must replace the source images.
+        project.clips[360].path = "/tmp/relinked.mp4"
+        canvas.repaint()
+        assert any(key[0] == "/tmp/relinked.mp4" for key, _ in canvas._filmstrip_tiles)
+        project.clips[360].path = "/tmp/case.mp4"
+        canvas.repaint()
+        # Adding a redaction to any split must invalidate linked thumbnails.
+        project.annotations.append(Annotation("redact", 1, 1, "redact", "", "#000"))
+        canvas.repaint()
+        assert canvas._filmstrip_tiles == []
+    finally:
+        scroll.close()
+
+
 def test_redaction_drops_raw_linked_clip_thumbnails_even_after_caching(app, monkeypatch):
     main_thread = get_ident()
     decode_threads = []

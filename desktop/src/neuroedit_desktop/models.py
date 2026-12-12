@@ -16,7 +16,7 @@ VideoType = Literal[
 ]
 
 ToolType = Literal["select", "sam", "rect", "ellipse", "arrow", "text", "brush", "redact"]
-PanelType = Literal["sam", "labels", "tips", "slides", "audio"]
+PanelType = Literal["edit", "sam", "labels", "tips", "slides", "audio"]
 AnnotationType = Literal[
     "rect", "ellipse", "arrow", "text", "brush", "mask", "tracked-mask", "redact"
 ]
@@ -307,7 +307,7 @@ class ProjectState:
     zoom: float = 80.0
     scroll_left: float = 0.0
     active_tool: ToolType = "select"
-    active_panel: PanelType = "tips"
+    active_panel: PanelType = "edit"
     selected_annotation_id: str | None = None
     sam_points: list[SamPoint] = field(default_factory=list)
     sam_mode: SamPointType = "positive"
@@ -1193,7 +1193,7 @@ class ProjectState:
             zoom=float(data.get("zoom", 80.0)),
             scroll_left=float(data.get("scroll_left", 0.0)),
             active_tool=data.get("active_tool", "select"),
-            active_panel=data.get("active_panel", "tips"),
+            active_panel=data.get("active_panel", "edit"),
             selected_annotation_id=data.get("selected_annotation_id"),
             sam_mode=data.get("sam_mode", "positive"),
             sam_points_enabled=bool(data.get("sam_points_enabled", True)),

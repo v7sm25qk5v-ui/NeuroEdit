@@ -58,14 +58,14 @@ class MediaImportWorker(QObject):
                 metadata = self.probe(media_path)
                 after = self._file_signature(media_path)
                 if before != after:
-                    metadata = (0.0, 0, 0)
+                    metadata = None
             except ConversionCancelled:
                 break
             except ConversionFailed as exc:
-                metadata, after = (0.0, 0, 0), None
+                metadata, after = None, None
                 error = f"could not convert: {exc}"[:200]
             except Exception:  # noqa: BLE001
-                metadata = (0.0, 0, 0)
+                metadata = None
                 after = None
             results.append((path, (metadata, after, media_path, created, error)))
             self.progress.emit((index + 1) * steps)

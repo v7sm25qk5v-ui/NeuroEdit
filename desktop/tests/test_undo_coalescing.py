@@ -319,12 +319,14 @@ def test_pending_slide_title_and_bold_toggle_undo_separately(win):
 def test_label_opacity_drag_is_one_step_with_live_model(win):
     panel = win.labels_panel
     panel.set_selected_annotation("an1")
+    selected = panel.list_widget.currentItem()
     ann = win.project.annotations[0]
     slider = panel.opacity_slider
     slider.setSliderDown(True)
     for value in range(90, 40, -1):
         slider.setValue(value)
         assert ann.opacity == pytest.approx(value / 100)
+        assert panel.list_widget.currentItem() is selected
     assert _steps(win) == 0 and win.dirty
     slider.setSliderDown(False)
     assert _steps(win) == 1
@@ -335,9 +337,12 @@ def test_label_opacity_drag_is_one_step_with_live_model(win):
 def test_label_spinboxes_commit_on_editing_finished(win):
     panel = win.labels_panel
     panel.set_selected_annotation("an1")
+    selected = panel.list_widget.currentItem()
     assert not panel.duration_input.keyboardTracking()
     for value in (5.0, 5.5, 6.0):
         panel.duration_input.setValue(value)
+        assert panel.list_widget.currentItem() is selected
+        assert selected.text().endswith(f"{value:g}s")
     assert _steps(win) == 0
     panel.duration_input.editingFinished.emit()
     assert _steps(win) == 1

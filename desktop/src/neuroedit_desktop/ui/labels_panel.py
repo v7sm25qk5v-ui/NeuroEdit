@@ -310,16 +310,25 @@ class LabelsPanel(QWidget):
         selected_id = self.project.selected_annotation_id or self._selected_id()
         self.list_widget.clear()
         for ann in self.project.annotations:
-            item = QListWidgetItem(
-                f"{ann.label or '(unlabeled)'}  |  {ann.type}  |  "
-                f"{format_time(ann.frame_time)}  |  {ann.ann_duration:g}s"
-            )
+            item = QListWidgetItem(self._row_text(ann))
             item.setData(Qt.ItemDataRole.UserRole, ann.id)
             self.list_widget.addItem(item)
             if ann.id == selected_id:
                 self.list_widget.setCurrentItem(item)
         self._refreshing = False
         self._load_selected()
+
+    @staticmethod
+    def _row_text(annotation: Annotation) -> str:
+        return (
+            f"{annotation.label or '(unlabeled)'}  |  {annotation.type}  |  "
+            f"{format_time(annotation.frame_time)}  |  {annotation.ann_duration:g}s"
+        )
+
+    def refresh_selected_row(self, annotation: Annotation) -> None:
+        item = self.list_widget.currentItem()
+        if item is not None and item.data(Qt.ItemDataRole.UserRole) == annotation.id:
+            item.setText(self._row_text(annotation))
 
     def set_selected_annotation(self, ann_id: str | None) -> None:
         if ann_id != self._selected_id():

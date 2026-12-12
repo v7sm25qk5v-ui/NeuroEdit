@@ -14,6 +14,7 @@ import ctypes
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ class CopyJob:
     source: Path
     destination: Path
     size: int
+    exclusive: bool = False
 
 
 @dataclass
@@ -63,14 +65,14 @@ def _up_to_date(job: CopyJob) -> bool:
     return dst.st_size == src.st_size and dst.st_mtime_ns == src.st_mtime_ns
 
 
-def plan_copies(pairs: list[tuple[Path, Path]]) -> list[CopyJob]:
+def plan_copies(pairs: list[tuple[Path, Path]], *, exclusive: bool = False) -> list[CopyJob]:
     """One job per destination, skipping files already copied."""
     jobs: dict[Path, CopyJob] = {}
     for source, destination in pairs:
         if destination in jobs:
             continue
-        job = CopyJob(source, destination, source.stat().st_size)
-        if not _up_to_date(job):
+        job = CopyJob(source, destination, source.stat().st_size, exclusive=exclusive)
+        if exclusive or not _up_to_date(job):
             jobs[destination] = job
     return list(jobs.values())
 
@@ -145,10 +147,6 @@ def _try_clone(source: Path, target: Path) -> bool:
     return func(os.fsencode(source), os.fsencode(target), CLONE_NOFOLLOW) == 0
 
 
-def _partial_name(destination: Path) -> Path:
-    return destination.with_name(f".{destination.name}.neuroedit-partial")
-
-
 def copy_files(
     jobs: list[CopyJob],
     progress: CopyProgress,
@@ -169,6 +167,8 @@ def copy_files(
             _copy_one(job, progress, cancelled)
             if not existed:
                 created.append(job.destination)
+        if cancelled():
+            raise CopyCancelled
     except BaseException:
         for path in created:
             path.unlink(missing_ok=True)
@@ -178,9 +178,8 @@ def copy_files(
 def _copy_one(job: CopyJob, progress: CopyProgress, cancelled: Callable[[], bool]) -> None:
     start = progress.done_bytes
     job.destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = _partial_name(job.destination)
-    partial.unlink(missing_ok=True)
-    try:
+    with tempfile.TemporaryDirectory(prefix=".neuroedit-copy-", dir=job.destination.parent) as work:
+        partial = Path(work) / "asset"
         if not _try_clone(job.source, partial):
             partial.unlink(missing_ok=True)
             with job.source.open("rb") as reader, partial.open("wb") as writer:
@@ -196,7 +195,17 @@ def _copy_one(job: CopyJob, progress: CopyProgress, cancelled: Callable[[], bool
             stat = job.source.stat()
             os.chmod(partial, stat.st_mode & 0o7777)
             os.utime(partial, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        os.replace(partial, job.destination)
-    finally:
-        partial.unlink(missing_ok=True)
+        if cancelled():
+            raise CopyCancelled
+        if job.exclusive:
+            # Reserve the name atomically. Another save or sync must not replace
+            # an existing project's file between planning and publication.
+            with job.destination.open("xb"):
+                pass
+        try:
+            os.replace(partial, job.destination)
+        except OSError:
+            if job.exclusive:
+                job.destination.unlink(missing_ok=True)
+            raise
     progress.done_bytes = start + job.size

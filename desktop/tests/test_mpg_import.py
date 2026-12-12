@@ -103,9 +103,9 @@ def test_working_copy_is_an_ordinary_mp4_and_the_original_is_untouched(mpg, tmp_
     assert "Video: h264" in info and "Audio: aac" in info
     assert "start: 0.000000" in info
     assert "Patient Name" not in info, "source metadata must not be carried over"
-    duration, width, height = probe_video(copy)
-    assert duration == pytest.approx(2.0, abs=0.1)
-    assert (width, height) == (320, 240)
+    probe = probe_video(copy)
+    assert probe.duration == pytest.approx(2.0, abs=0.1)
+    assert (probe.width, probe.height) == (320, 240)
     assert [p.name for p in media_dir.iterdir()] == [copy.name], "no temporary files left"
 
 
@@ -143,8 +143,8 @@ def test_anamorphic_mpg_gets_square_pixels(tmp_path):
 
     copy, _ = convert_to_working_copy(source, tmp_path / "media")
 
-    _duration, width, height = probe_video(copy)
-    assert (width, height) == (426, 240)
+    probe = probe_video(copy)
+    assert (probe.width, probe.height) == (426, 240)
     assert "SAR 1:1" in _streams(copy)
 
 
@@ -192,7 +192,7 @@ def test_an_edited_original_gets_a_new_copy(tmp_path):
     second, created = convert_to_working_copy(source, media_dir)
 
     assert created and second != first
-    assert probe_video(second)[0] == pytest.approx(1.5, abs=0.1)
+    assert probe_video(second).duration == pytest.approx(1.5, abs=0.1)
 
 
 @needs_ffmpeg
@@ -213,7 +213,7 @@ def test_mpg_without_audio_converts(tmp_path):
     copy, _ = convert_to_working_copy(source, tmp_path / "media")
 
     assert "Audio:" not in _streams(copy)
-    assert probe_video(copy)[0] > 0
+    assert probe_video(copy).duration > 0
 
 
 @needs_ffmpeg

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QAbstractSpinBox
@@ -11,6 +12,9 @@ from neuroedit_desktop.models import ProjectState, VideoClip
 
 class HistoryMixin:
     """Undo/redo and autosave controller methods for MainWindow."""
+
+    _autosave_revision = 0
+    _autosave_job = None
 
     # Transient UI state: excluded from undo snapshots and carried across
     # snapshot restores. draw_* are tool settings, not document content.
@@ -28,12 +32,24 @@ class HistoryMixin:
     )
 
     def _build_autosave(self) -> None:
+        self._autosave_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="neuroedit-autosave")
         self.autosave_timer = QTimer(self)
         self.autosave_timer.setInterval(2000)
-        self.autosave_timer.timeout.connect(self._autosave)
+        self.autosave_timer.timeout.connect(lambda: self._autosave(background=True))
         self.autosave_timer.start()
+        self._autosave_result_timer = QTimer(self)
+        self._autosave_result_timer.setInterval(50)
+        self._autosave_result_timer.timeout.connect(self._finish_pending_autosave)
+
+    def _record_dirty(self) -> None:
+        if getattr(getattr(self, "store", None), "is_read_only", False):
+            return
+        self.dirty = True
+        self._autosave_revision += 1
 
     def _mark_dirty(self, *, history: bool = True, review_relevant: bool = False) -> None:
+        if getattr(getattr(self, "store", None), "is_read_only", False):
+            return
         if review_relevant:
             self._invalidate_review_attestations()
         self._invalidate_project_end_time()
@@ -41,7 +57,7 @@ class HistoryMixin:
             self._push_history()
         elif not history:
             self._autosave_snapshot = None
-        self.dirty = True
+        self._record_dirty()
         self.refresh()
         self._update_title()
 
@@ -59,7 +75,7 @@ class HistoryMixin:
             self._push_history()
         else:
             self._autosave_snapshot = None
-        self.dirty = True
+        self._record_dirty()
         self._update_title()
         self.video_view.set_project(self.project)
         # Re-point the player at whatever is under the playhead now. A timeline
@@ -74,7 +90,7 @@ class HistoryMixin:
         project but is not a document edit: no undo step, redo is kept, and
         a completed PHI review stays confirmed."""
         self._autosave_snapshot = None
-        self.dirty = True
+        self._record_dirty()
         self._update_title()
         self._sync_player_to_timeline(play=self._timeline_playing)
         self.timeline.refresh()
@@ -103,7 +119,7 @@ class HistoryMixin:
         """A slider drag or text edit ended: exactly one undo snapshot."""
         if not self._restoring:
             self._push_history()
-        self.dirty = True
+        self._record_dirty()
         self._update_title()
 
     def _flush_pending_edits(self) -> None:
@@ -239,7 +255,7 @@ class HistoryMixin:
                         self.project.selected_annotation_id = value
                     continue
                 setattr(self.project, key, value)
-            self.dirty = True
+            self._record_dirty()
             new_clip = self.project.active_clip
             new_signature = self._active_clip_playback_signature(new_clip)
             if old_signature != new_signature:
@@ -263,19 +279,60 @@ class HistoryMixin:
             clip.source_out_limit,
         )
 
-    def _autosave(self) -> None:
-        if not self.dirty:
+    def _autosave(self, *, background: bool = False) -> None:
+        self._finish_pending_autosave(wait=not background)
+        if not self.dirty or self._autosave_job is not None or getattr(self, "_save_in_progress", False):
             return
-        if getattr(self, "_autosave_blocked_path", None) == self.store.project_path:
+        store = self.store
+        if (getattr(store, "is_read_only", False)
+                or getattr(self, "_autosave_blocked_path", None) == store.project_path):
             return  # an unreadable file we could not move aside lives here
+        revision = self._autosave_revision
+        snapshot = self._autosave_snapshot
+        if background:
+            # Make an independent document snapshot on the UI thread. JSON
+            # encoding and the atomic write run without touching Qt or live data.
+            try:
+                if snapshot is None:
+                    snapshot = self.project.to_dict()
+                finished = self._autosave_writer.submit(store.save_data, snapshot)
+            except Exception as exc:
+                self.statusBar().showMessage(f"Autosave failed: {exc}", 5000)
+                return
+            self._autosave_job = (store, revision, finished)
+            self._autosave_result_timer.start()
+            return
+
         try:
-            if self._autosave_snapshot is not None:
-                self.store.save_data(self._autosave_snapshot)
+            if snapshot is not None:
+                store.save_data(snapshot)
             else:
-                self.store.save(self.project)
-            self.statusBar().showMessage(f"Autosaved {self.store.project_path}", 2500)
+                store.save(self.project)
+        except Exception as exc:
+            self.statusBar().showMessage(f"Autosave failed: {exc}", 5000)
+        else:
+            self._autosave_completed(store, revision)
+
+    def _finish_pending_autosave(self, *, wait: bool = False) -> None:
+        job = self._autosave_job
+        if job is None:
+            return
+        store, revision, finished = job
+        if not wait and not finished.done():
+            return
+        self._autosave_job = None
+        self._autosave_result_timer.stop()
+        try:
+            finished.result()
+        except Exception as exc:
+            if self.store is store:
+                self.statusBar().showMessage(f"Autosave failed: {exc}", 5000)
+        else:
+            self._autosave_completed(store, revision)
+
+    def _autosave_completed(self, store, revision: int) -> None:
+        if self.store is store and self._autosave_revision == revision:
+            self.statusBar().showMessage(f"Autosaved {store.project_path}", 2500)
             self.dirty = False
             self._autosave_snapshot = None
             self._update_title()
-        except Exception as exc:
-            self.statusBar().showMessage(f"Autosave failed: {exc}", 5000)

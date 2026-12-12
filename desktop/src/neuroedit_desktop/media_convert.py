@@ -60,21 +60,6 @@ def is_stale_conversion_file(path: Path, *, now: float | None = None) -> bool:
     return age > _STALE_STAGE_SECONDS
 
 
-def rebase_working_copies(project, project_folder: Path) -> None:
-    """Point clips at this folder's working copies when the project folder was
-    moved or copied. Clip paths are stored absolute, so after a move they still
-    name the old folder; the copy's name is unique to its source, so a file of
-    that name in this folder's media folder is the same copy."""
-    media_dir = project_folder / MEDIA_DIR_NAME
-    for clip in getattr(project, "clips", []):
-        path = Path(clip.path)
-        if not is_working_copy_name(path.name) or path.is_file():
-            continue
-        local = media_dir / path.name
-        if local.is_file() and not local.is_symlink():
-            clip.path = str(local)
-
-
 def working_copy_path(source: Path, media_dir: Path) -> Path:
     """Where the copy of `source` lives. The name changes when the source file
     does, so an edited original is converted again rather than reusing a stale copy."""

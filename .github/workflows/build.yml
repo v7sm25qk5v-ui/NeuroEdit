@@ -73,12 +73,37 @@ jobs:
           path: desktop/release/*.exe
           if-no-files-found: error
 
-  release:
-    name: Publish GitHub Release
+  attest:
+    name: Sign installer provenance
     needs: [macos, windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+      - name: Require the complete installer set
+        env:
+          BUILD_LABEL: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          test -s "artifacts/macos-installers/NeuroEdit-$BUILD_LABEL-macOS-unsigned.dmg"
+          test -s "artifacts/macos-installers/NeuroEdit-$BUILD_LABEL-macOS-unsigned.zip"
+          test -s "artifacts/windows-installer/NeuroEdit-$BUILD_LABEL-Windows-Setup.exe"
+          test "$(find artifacts -type f | wc -l)" -eq 3
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: artifacts/*/NeuroEdit-*
+
+  release:
+    name: Publish GitHub Release
+    needs: attest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
     steps:

@@ -7,6 +7,11 @@ import pytest
 from PySide6.QtCore import QSettings
 
 
+@pytest.fixture
+def writable_export_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr("neuroedit_desktop.ui.dialogs.default_export_folder", lambda: tmp_path)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def isolated_app_settings(tmp_path_factory):
     original_init = QSettings.__init__

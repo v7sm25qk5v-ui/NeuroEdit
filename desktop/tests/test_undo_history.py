@@ -519,7 +519,7 @@ def test_open_recent_project_invalidates_end_time_before_loading(
     def validate_loaded_project_media(_context: str) -> None:
         assert window._project_end_time_cache is None
 
-    window._validate_loaded_project_media = validate_loaded_project_media
+    window._start_restored_media_check = validate_loaded_project_media
     window._load_active_clip = lambda: None
     window._log_project_load = lambda _start, _source: None
     window._mark_dirty = lambda: None

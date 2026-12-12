@@ -132,12 +132,16 @@ def test_empty_project_first_run_still_hands_on(window, app):
     forwarded = []
     overlay = TutorialOverlay(window, steps)
     overlay._forward_mouse = lambda target, event: forwarded.append(target)
-    overlay.index = 4  # Choose the Rectangle Tool
+    overlay.index = 3  # Choose the Rectangle Tool
     overlay._apply_step()
     assert window.label_input.currentText() == "practice target"
     assert not overlay._input_cutout_rect().isEmpty()
     _click(overlay, overlay._target_rect.center())
     assert forwarded  # clicks inside the highlight still reach the real control
+    overlay.index = 4  # Name the Annotation, even if the practice click was skipped
+    overlay._apply_step()
+    app.processEvents()
+    assert window.label_input.isVisible()
     overlay.index = 9  # Try SAM Points
     overlay._apply_step()
     assert window.project.active_tool == "sam" and window.project.sam_points_enabled

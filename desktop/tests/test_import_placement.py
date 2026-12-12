@@ -19,6 +19,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from neuroedit_desktop.video_probe import VideoProbe
 from neuroedit_desktop.models import (
     Annotation,
     AudioTrack,
@@ -67,7 +68,7 @@ def _populate(win) -> None:
 
 
 def _fixed_probe(monkeypatch, duration: float = 4.0) -> None:
-    monkeypatch.setattr(main_window_module, "probe_video", lambda path: (duration, 1920, 1080))
+    monkeypatch.setattr(main_window_module, "probe_video", lambda path: VideoProbe(round(duration * 30), 1920, 1080, 30))
 
 
 def _starts(win) -> dict[str, float]:
@@ -260,7 +261,7 @@ def test_project_changed_during_import_still_aborts(window, tmp_path, monkeypatc
 
     def slow_probe(_path):
         time.sleep(0.1)
-        return (4.0, 1920, 1080)
+        return VideoProbe(120, 1920, 1080, 30)
 
     monkeypatch.setattr(main_window_module, "probe_video", slow_probe)
     before = _starts(window)

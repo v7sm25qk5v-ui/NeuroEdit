@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QDir, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDir, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QTreeView,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from neuroedit_desktop import diagnostics
@@ -115,11 +116,7 @@ class MediaExplorerPanel(QWidget):
 
         title = QLabel("Media Explorer")
         title.setProperty("role", "title")
-        hint = QLabel(
-            "Video files stay in their current folder. Add files, link a folder, "
-            "drag them here, or double-click browser files; double-click timeline "
-            "clips to jump to them."
-        )
+        hint = QLabel("Original files stay in their folder. Double-click a clip to jump to it.")
         hint.setProperty("role", "muted")
         hint.setWordWrap(True)
 
@@ -289,9 +286,7 @@ class TimelineCanvas(QWidget):
     SNAP_PX = 8.0
     INSERT_ICON_W = 26.0
 
-    # Cache the static layer (ruler, lanes, blocks, markers) only while the
-    # canvas stays a sane size; a long timeline at high zoom can be hundreds of
-    # thousands of px wide, where a full-canvas pixmap would eat real memory.
+    # Bound the visible layer in physical pixels, including on Retina displays.
     STATIC_CACHE_MAX_PIXELS = 4_000_000
 
     def __init__(self, project: ProjectState, parent: QWidget | None = None) -> None:
@@ -349,14 +344,57 @@ class TimelineCanvas(QWidget):
         self.trash_target: QWidget | None = None
         self._over_trash = False
         self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Timeline")
+        self.setAccessibleDescription("Up and Down select items. Enter opens the selected item.")
         self.refresh_geometry()
 
     def _set_selection(self, value: tuple[str, str] | None) -> None:
         if value == self.selected_item:
             return
         self.selected_item = value
+        if value is None:
+            self.setAccessibleName("Timeline")
+        else:
+            kind, item_id = value
+            start, _, label = next(
+                row for row in self._timeline_items() if row[1] == (kind, item_id)
+            )
+            self.setAccessibleName(f"Timeline, selected {kind} {label} at {fmt_time(start)}")
         self.selection_changed.emit(value is not None)
+
+    def _timeline_items(self):
+        for clip in self.project.clips:
+            yield clip.start_time, ("clip", clip.id), clip.name
+        for track in self.project.audio_tracks:
+            yield track.start_time, ("audio", track.id), track.name
+        for slide in self.project.slides:
+            yield slide.start_time, ("slide", slide.id), slide.title
+        for ann in self.project.annotations:
+            yield ann.frame_time, ("annotation", ann.id), ann.label or ann.type
+        for marker in self.project.markers:
+            yield marker.time, ("marker", marker.id), marker.label
+
+    def _select_adjacent(self, direction: int) -> None:
+        items = sorted(self._timeline_items(), key=lambda row: row[0])
+        if not items:
+            return
+        index = next((i for i, (_, key, _) in enumerate(items) if key == self.selected_item),
+                     -1 if direction > 0 else len(items))
+        start, key, _ = items[max(0, min(index + direction, len(items) - 1))]
+        self._set_selection(key)
+        self.seek_requested.emit(start)
+        if self.scroll_area is not None:
+            kind, item_id = key
+            track = ("clip", "audio", "slide", "annotation", "marker").index(kind)
+            lane = 0
+            if kind == "annotation":
+                lane = self._annotation_lanes()[item_id]
+            elif kind == "slide":
+                lane = self._slide_lanes()[item_id]
+            y = self._track_y(track) + self.TRACK_H * lane + self.TRACK_H // 2
+            self.scroll_area.ensureVisible(round(start * self.project.zoom) + self.LABEL_W, y)
+        self.update()
 
     def set_project(self, project: ProjectState) -> None:
         if project is not self.project:
@@ -409,13 +447,17 @@ class TimelineCanvas(QWidget):
         # once zoom-to-fit drops below the old 10 px/s minimum.
         zoom = max(1.0, self.project.zoom)
 
-        use_cache = self.width() * self.height() <= self.STATIC_CACHE_MAX_PIXELS
+        # Cache one viewport, even for a multi-hour timeline. Include the
+        # requested region for offscreen renders (e.g. widget.grab()).
+        bounds = self.visibleRegion().boundingRect().united(event.rect())
+        ratio = self.devicePixelRatioF()
+        use_cache = bounds.width() * bounds.height() * ratio**2 <= self.STATIC_CACHE_MAX_PIXELS
         if use_cache:
-            key = self._static_fingerprint(zoom)
+            key = bounds, self._static_fingerprint(zoom)
             if self._static_cache is None or key != self._static_cache_key:
-                self._static_cache = self._render_static_layer(zoom)
+                self._static_cache = self._render_static_layer(zoom, bounds)
                 self._static_cache_key = key
-            painter.drawPixmap(0, 0, self._static_cache)
+            painter.drawPixmap(bounds.topLeft(), self._static_cache)
         else:
             self._static_cache = None
             self._static_cache_key = None
@@ -425,6 +467,10 @@ class TimelineCanvas(QWidget):
             self._paint_filmstrip(painter, zoom)
         self._paint_snap_indicator(painter, zoom)
         self._paint_playhead(painter, zoom)
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(SELECTION_OUTLINE), 2))
+            painter.drawRect(self.visibleRegion().boundingRect().adjusted(1, 1, -1, -1))
         diagnostics.record_paint(
             "timeline_paint",
             (time.perf_counter() - paint_start) * 1000.0,
@@ -436,8 +482,7 @@ class TimelineCanvas(QWidget):
         absent: playhead motion must not invalidate the cache."""
         p = self.project
         return (
-            self.width(), self.height(), round(self.devicePixelRatioF(), 2),
-            round(zoom, 3),
+            self.width(), self.height(), self.devicePixelRatioF(), zoom,
             p.active_clip_id,
             self.selected_item,
             self._hover_item,
@@ -445,32 +490,33 @@ class TimelineCanvas(QWidget):
             tuple(self._clip_preview_positions.items()),
             tuple(self._slide_preview_positions.items()),
             # Over-guidance outlines depend on the goal/talk-length settings.
-            p.video_goal, round(p.target_presentation_minutes, 1),
+            p.video_goal, p.target_presentation_minutes,
             tuple(
-                (c.id, round(c.start_time, 3), round(c.trim_start, 3),
-                 round(c.trim_end, 3), c.name, c.media_type, c.effective_speed)
+                (c.id, c.path, c.start_time, c.trim_start, c.trim_end, c.name, c.media_type, c.speed)
                 for c in p.clips
             ),
             tuple(
-                (t.id, round(t.start_time, 3), round(t.duration, 3), t.name)
+                (t.id, t.start_time, t.duration, t.name)
                 for t in p.audio_tracks
             ),
             tuple(
-                (s.id, round(s.start_time, 3), round(s.duration, 3), s.title, s.overlay, s.insert)
+                (s.id, s.start_time, s.duration, s.title, s.overlay, s.insert)
                 for s in p.slides
             ),
             tuple(
-                (a.id, round(a.frame_time, 3), round(a.ann_duration, 3), a.label, a.type, a.visible)
+                (a.id, a.frame_time, a.ann_duration, a.label, a.type, a.visible)
                 for a in p.annotations
             ),
-            tuple((m.id, round(m.time, 3), m.label, m.color) for m in p.markers),
+            tuple((m.id, m.time, m.label, m.color) for m in p.markers),
         )
 
-    def _render_static_layer(self, zoom: float) -> QPixmap:
+    def _render_static_layer(self, zoom: float, bounds: QRect) -> QPixmap:
         ratio = self.devicePixelRatioF()
-        pixmap = QPixmap(int(self.width() * ratio), int(self.height() * ratio))
+        pixmap = QPixmap(math.ceil(bounds.width() * ratio), math.ceil(bounds.height() * ratio))
         pixmap.setDevicePixelRatio(ratio)
         painter = QPainter(pixmap)
+        painter.translate(-bounds.topLeft())
+        painter.setClipRect(bounds)
         self._paint_static(painter, zoom)
         painter.end()
         return pixmap
@@ -502,9 +548,7 @@ class TimelineCanvas(QWidget):
     def _paint_ruler(self, painter: QPainter, zoom: float, end_time: float) -> None:
         step = 1 if zoom >= 150 else 5 if zoom >= 60 else 10 if zoom >= 30 else 30
         painter.setFont(self.font())
-        # Paint only exposed ticks. The unclipped case is the bounded static
-        # pixmap cache, whose complete ruler must be available when scrolling.
-        bounds = painter.clipBoundingRect() if painter.hasClipping() else QRectF(self.rect())
+        bounds = painter.clipBoundingRect()
         first = max(0, math.floor((bounds.left() - self.LABEL_W - 22) / zoom / step) * step)
         last = min(end_time, (bounds.right() - self.LABEL_W + 22) / zoom)
         for tick in range(first, max(first, math.ceil(last / step) * step) + step, step):
@@ -543,16 +587,21 @@ class TimelineCanvas(QWidget):
         height = self.VIDEO_TRACK_H if track_idx == 0 else self.TRACK_H
         return QRectF(x, y, max(minimum_width, duration * zoom), height - 12)
 
-    def _track_heights(self) -> list[int]:
-        heights = [self.TRACK_H for _track in self.TRACKS]
-        heights[0] = self.VIDEO_TRACK_H
-        heights[2] = max(self.TRACK_H, self.TRACK_H * self._slide_lane_count())
-        heights[3] = self.TRACK_H * (max(self._annotation_lanes().values(), default=0) + 1)
+    def _track_heights(self, count: int = len(TRACKS)) -> list[int]:
+        # A row's top depends only on preceding rows. Video and audio blocks
+        # never need to scan the slide or annotation lanes below them.
+        heights = [self.TRACK_H] * count
+        if count:
+            heights[0] = self.VIDEO_TRACK_H
+        if count > 2:
+            heights[2] = self.TRACK_H * self._slide_lane_count()
+        if count > 3:
+            heights[3] = self.TRACK_H * (max(self._annotation_lanes().values(), default=0) + 1)
         return heights
 
     def _track_y(self, track_idx: int, heights: list[int] | None = None) -> int:
-        heights = heights or self._track_heights()
-        return self.RULER_H + sum(heights[:track_idx])
+        preceding = self._track_heights(track_idx) if heights is None else heights[:track_idx]
+        return self.RULER_H + sum(preceding)
 
     def _slide_lanes(self) -> dict[str, int]:
         # Memoized on slide geometry: paint and hit-testing call this once per
@@ -651,6 +700,8 @@ class TimelineCanvas(QWidget):
     ) -> None:
         start = self._clip_preview_positions.get(clip.id, clip.start_time)
         rect = self._block_rect(start, clip.display_duration, 0, zoom)
+        if not rect.intersects(painter.clipBoundingRect().adjusted(-8, -8, 8, 8)):
+            return  # Include the drag glow at the edge of the viewport.
         active = clip.id == self.project.active_clip_id
         if dragging:
             glow = rect.adjusted(-7, -7, 7, 7)
@@ -734,20 +785,22 @@ class TimelineCanvas(QWidget):
             self._thumbnails.pause()
             self._filmstrip_key = None
             return
-        videos = tuple(
-            (clip.path, clip.start_time, clip.trim_start, clip.display_duration, clip.effective_speed)
-            for clip in self.project.clips if clip.media_type == "video"
-        )
-        redactions = tuple(
-            (ann.frame_time, ann.frame_time + ann.ann_duration if ann.ann_duration > 0 else math.inf)
-            for ann in self.project.annotations if ann.type == "redact"
-        )
-        covers = tuple(
-            (slide.start_time, slide.start_time + slide_span(slide))
-            for slide in self.project.slides if not slide.overlay and not slide_is_inserted(slide)
-        )
-        key = (viewport, zoom, videos, redactions, covers)
-        if key != self._filmstrip_key:
+        # The static fingerprint already includes paths, trims, redactions
+        # and covering slides. Never reuse tiles without that fingerprint.
+        key = (viewport, self._static_cache_key)
+        if self._static_cache_key is None or key != self._filmstrip_key:
+            videos = tuple(
+                (clip.path, clip.start_time, clip.trim_start, clip.display_duration, clip.effective_speed)
+                for clip in self.project.clips if clip.media_type == "video"
+            )
+            redactions = tuple(
+                (ann.frame_time, ann.frame_time + ann.ann_duration if ann.ann_duration > 0 else math.inf)
+                for ann in self.project.annotations if ann.type == "redact"
+            )
+            covers = tuple(
+                (slide.start_time, slide.start_time + slide_span(slide))
+                for slide in self.project.slides if not slide.overlay and not slide_is_inserted(slide)
+            )
             self._filmstrip_key = key
             self._filmstrip_tiles = self._layout_filmstrip(viewport, zoom, videos, redactions, covers)
             if not self._scrubbing:
@@ -876,13 +929,16 @@ class TimelineCanvas(QWidget):
         """Show what full slides do to the video: an inserted slide holds a
         dashed place in the video row; a cover slide hatches the footage it hides."""
         color = QColor(TIMELINE_SLIDES)
+        bounds = painter.clipBoundingRect()
         for slide in self.project.slides:
             if slide.overlay:
                 continue
             start = self._slide_preview_positions.get(slide.id, slide.start_time)
             end = start + slide_span(slide)
+            rect = self._block_rect(start, end - start, 0, zoom)
+            if not rect.intersects(bounds):
+                continue
             if slide_is_inserted(slide):
-                rect = self._block_rect(start, end - start, 0, zoom)
                 fill = QColor(color)
                 fill.setAlpha(22)
                 pen = QPen(color, 1.2)
@@ -957,7 +1013,10 @@ class TimelineCanvas(QWidget):
         ]
 
     def _paint_annotation_blocks(self, painter: QPainter, zoom: float) -> None:
+        bounds = painter.clipBoundingRect().adjusted(-1, -1, 1, 1)
         for annotation, rect in self._annotation_block_rects(zoom):
+            if not rect.intersects(bounds):
+                continue
             selected = self.selected_item == ("annotation", annotation.id)
             hovered = self._hover_item == ("annotation", annotation.id)
             name = annotation.label or annotation.type.replace("-", " ")
@@ -1281,6 +1340,15 @@ class TimelineCanvas(QWidget):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._drag is None and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                self._select_adjacent(1 if event.key() == Qt.Key.Key_Down else -1)
+                event.accept()
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.selected_item:
+                self.item_activated.emit(*self.selected_item)
+                event.accept()
+                return
         if (
             event.key() == Qt.Key.Key_Escape
             and self._slide_drag_origin is not None
@@ -1315,7 +1383,7 @@ class TimelineCanvas(QWidget):
             event.accept()
             return
         # Delete/Backspace removes the selected timeline item. Only fires when
-        # the canvas itself has focus (click-to-focus), so text fields are safe.
+        # the canvas itself has focus, so text fields are safe.
         if (
             event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
             and self.selected_item is not None
@@ -1796,7 +1864,8 @@ class RichTimelineWidget(QWidget):
         zoom_out = QPushButton("-")
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(2, 300)
-        self.zoom_slider.setFixedWidth(160)
+        self.zoom_slider.setMinimumWidth(72)
+        self.zoom_slider.setMaximumWidth(160)
         self.zoom_slider.setValue(int(project.zoom))
         self.fit_btn = QPushButton("Fit")
         self.fit_btn.setToolTip("Zoom so the whole timeline fits (Shift+Z). Press again to go back.")
@@ -1859,7 +1928,7 @@ class RichTimelineWidget(QWidget):
         zoom_label.setProperty("role", "muted")
         toolbar.addWidget(zoom_label)
         toolbar.addWidget(zoom_out)
-        toolbar.addWidget(self.zoom_slider)
+        toolbar.addWidget(self.zoom_slider, 1)
         toolbar.addWidget(zoom_in)
         toolbar.addWidget(self.fit_btn)
         toolbar.addWidget(self.snap_btn)
@@ -1874,16 +1943,19 @@ class RichTimelineWidget(QWidget):
         toolbar.addSpacing(8)
         toolbar.addWidget(self.marker_btn)
         toolbar.addWidget(self.cut_btn)
-        fade_in_label = QLabel("Fade in")
-        fade_in_label.setProperty("role", "muted")
-        toolbar.addWidget(fade_in_label)
-        toolbar.addWidget(self.fade_in_input)
-        fade_out_label = QLabel("out")
-        fade_out_label.setProperty("role", "muted")
-        toolbar.addWidget(fade_out_label)
-        toolbar.addWidget(self.fade_out_input)
-        toolbar.addWidget(self.fade_color_combo)
-        toolbar.addStretch(1)
+        self.fades_btn = QPushButton("Fades")
+        fade_menu = QMenu(self.fades_btn)
+        fade_panel = QWidget()
+        fades = QFormLayout(fade_panel)
+        fades.addRow("Fade in", self.fade_in_input)
+        fades.addRow("Fade out", self.fade_out_input)
+        fades.addRow("Color", self.fade_color_combo)
+        fade_action = QWidgetAction(fade_menu)
+        fade_action.setDefaultWidget(fade_panel)
+        fade_menu.addAction(fade_action)
+        self.fades_btn.setMenu(fade_menu)
+        toolbar.addWidget(self.fades_btn)
+        toolbar.addStretch(0)
 
         self.toolbar_scroll = QScrollArea()
         self.toolbar_scroll.setWidget(toolbar_widget)
@@ -1983,6 +2055,7 @@ class RichTimelineWidget(QWidget):
             self._position_trash()
 
         clip = self.project.active_clip
+        self.fades_btn.setEnabled(clip is not None)
         for spin, value in (
             (self.fade_in_input, clip.fade_in if clip else 0.0),
             (self.fade_out_input, clip.fade_out if clip else 0.0),
@@ -2946,11 +3019,16 @@ class TipsPanel(QWidget):
         self.setObjectName("infoPanel")
         self._refreshing = False
 
-        title = QLabel("Operative Workflow")
+        title = QLabel("Case plan")
         title.setProperty("role", "title")
-        intro = QLabel("Set the video goal, storyboard the teaching arc, and check export readiness.")
+        intro = QLabel("Plan the teaching points and check what still needs review.")
         intro.setProperty("role", "muted")
         intro.setWordWrap(True)
+
+        self.video_type = QComboBox()
+        self.video_type.setAccessibleName("Video type")
+        for key in VIDEO_TYPE_TIPS:
+            self.video_type.addItem(key.replace("-", " ").title(), key)
 
         self.goal_combo = QComboBox()
         for key, label in VIDEO_GOALS:
@@ -3008,7 +3086,8 @@ class TipsPanel(QWidget):
         self.guidance.setFixedHeight(230)
 
         form = QFormLayout()
-        form.addRow("Video Goal", self.goal_combo)
+        form.addRow("Video type", self.video_type)
+        form.addRow("Video goal", self.goal_combo)
         form.addRow("Talk Length", self.presentation_minutes)
         form.addRow("Audience", self.audience_input)
 
@@ -3041,6 +3120,7 @@ class TipsPanel(QWidget):
 
     def refresh(self) -> None:
         self._refreshing = True
+        self.video_type.setCurrentIndex(self.video_type.findData(self.project.video_type))
         idx = self.goal_combo.findData(self.project.video_goal)
         self.goal_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.presentation_minutes.setValue(float(self.project.target_presentation_minutes))
@@ -3049,11 +3129,15 @@ class TipsPanel(QWidget):
             field.setPlainText(str(getattr(self.project, attr)))
         self.consent_check.setChecked(self.project.consent_confirmed)
         self.staff_check.setChecked(self.project.staff_notice_confirmed)
-        self.deid_check.setChecked(self.project.deidentified_confirmed)
-        self.phi_check.setChecked(self.project.phi_review_confirmed)
+        self.sync_review_checks()
         self.edit_disclosure.setPlainText(self.project.edit_disclosure)
         self._refreshing = False
         self._refresh_guidance()
+
+    def sync_review_checks(self) -> None:
+        with QSignalBlocker(self.deid_check), QSignalBlocker(self.phi_check):
+            self.deid_check.setChecked(self.project.deidentified_confirmed)
+            self.phi_check.setChecked(self.project.phi_review_confirmed)
 
     def _apply_fields(self) -> None:
         if self._refreshing:
@@ -3065,8 +3149,11 @@ class TipsPanel(QWidget):
             setattr(self.project, attr, field.toPlainText())
         self.project.consent_confirmed = self.consent_check.isChecked()
         self.project.staff_notice_confirmed = self.staff_check.isChecked()
-        self.project.deidentified_confirmed = self.deid_check.isChecked()
-        self.project.phi_review_confirmed = self.phi_check.isChecked()
+        # Editing case notes must never re-confirm a stale privacy check.
+        if self.sender() is self.deid_check:
+            self.project.deidentified_confirmed = self.deid_check.isChecked()
+        if self.sender() is self.phi_check:
+            self.project.phi_review_confirmed = self.phi_check.isChecked()
         self.project.edit_disclosure = self.edit_disclosure.toPlainText()
         self._refresh_guidance()
         self.project_changed.emit()

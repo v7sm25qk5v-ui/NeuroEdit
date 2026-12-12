@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -277,11 +278,13 @@ class PhiReviewDialog(QDialog):
 
     review_completed = Signal()
     seek_requested = Signal(float)
+    progress_changed = Signal()
 
     def __init__(self, project: ProjectState, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Guided PHI Review")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(245)
+        self.project = project
         self.stops = self._build_stops(project)
         # Stops are keyed by item id so saved progress survives reordering and
         # newly added media simply appears as an unreviewed stop.
@@ -306,29 +309,55 @@ class PhiReviewDialog(QDialog):
         self.hint_label.setProperty("role", "muted")
         self.hint_label.setWordWrap(True)
 
-        self.back_btn = QPushButton("◀ Back")
+        self.back_btn = QPushButton("Back")
         self.back_btn.clicked.connect(self._go_back)
         self.skip_btn = QPushButton("Skip")
         self.skip_btn.setToolTip("Move on without marking this section reviewed.")
         self.skip_btn.clicked.connect(self._go_next)
-        self.mark_btn = QPushButton("Mark Reviewed, Next ▶")
+        self.mark_btn = QPushButton()
         self.mark_btn.setProperty("variant", "cyan")
         self.mark_btn.clicked.connect(self._mark_and_next)
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setToolTip("Pause guided review and save your progress.")
+        self.pause_btn.clicked.connect(self.reject)
+        self.jump_btn = QPushButton("Restart")
+        self.jump_btn.setAccessibleName("Go to section start")
+        self.jump_btn.setToolTip("Go to the start of the current review section.")
+        self.jump_btn.clicked.connect(self.seek_to_current)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self._refresh_stops)
 
         nav = QHBoxLayout()
         nav.addWidget(self.back_btn)
-        nav.addStretch(1)
         nav.addWidget(self.skip_btn)
-        nav.addWidget(self.mark_btn)
+        nav.addWidget(self.jump_btn)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
+        heading = QHBoxLayout()
+        title = QLabel("Guided PHI Review")
+        title.setProperty("role", "title")
+        heading.addWidget(title)
+        heading.addStretch(1)
+        heading.addWidget(self.pause_btn)
+        layout.addLayout(heading)
         layout.addWidget(self.progress_label)
-        layout.addWidget(self.item_label)
-        layout.addWidget(self.hint_label)
+        details = QWidget()
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.addWidget(self.item_label)
+        details_layout.addWidget(self.hint_label)
+        self.description = QScrollArea()
+        self.description.setWidget(details)
+        self.description.setWidgetResizable(True)
+        self.description.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.description.setAccessibleName("Current PHI review section")
+        layout.addWidget(self.description, 1)
         layout.addLayout(nav)
-        self._show_stop()
+        layout.addWidget(self.mark_btn)
+        self._show_stop(seek=False)
 
     @staticmethod
     def _build_stops(project: ProjectState) -> list[tuple[str, str, str, float]]:
@@ -399,39 +428,68 @@ class PhiReviewDialog(QDialog):
         """Per-stop progress to persist on the project, complete or not."""
         return {key: True for key in self._reviewed}
 
-    def _show_stop(self) -> None:
+    def seek_to_current(self) -> None:
+        if 0 <= self._index < len(self.stops):
+            self.seek_requested.emit(self.stops[self._index][3])
+
+    def invalidate_progress(self) -> None:
+        """Keep the current stop after an edit, with fresh review required."""
+        self._reviewed.clear()
+        self._refresh_timer.start(0)
+
+    def _refresh_stops(self) -> None:
+        self._refresh_timer.stop()
+        key = self.stops[self._index][0] if self._index < len(self.stops) else None
+        self.stops = self._build_stops(self.project)
+        self._index = next(
+            (index for index, stop in enumerate(self.stops) if stop[0] == key), 0,
+        )
+        self._show_stop(seek=False)
+
+    def _show_stop(self, *, seek: bool = True) -> None:
         total = len(self.stops)
+        self.description.verticalScrollBar().setValue(0)
+        self.mark_btn.setEnabled(total > 0)
+        self.mark_btn.setText("Mark reviewed" if self._index + 1 >= total else "Mark reviewed and next")
+        self.skip_btn.setEnabled(total > 0)
+        self.jump_btn.setEnabled(total > 0)
         if total == 0:
             self.progress_label.setText("Nothing to review")
             self.item_label.setText("This project has no clips, slides, or audio yet.")
             self.hint_label.setText("")
-            self.mark_btn.setEnabled(False)
-            self.skip_btn.setEnabled(False)
             self.back_btn.setEnabled(False)
             return
         if self._index >= total:
             self._finish()
             return
-        key, label, hint, seek_time = self.stops[self._index]
+        key, label, hint, _seek_time = self.stops[self._index]
         reviewed = " ✓ reviewed" if key in self._reviewed else ""
         self.progress_label.setText(f"Section {self._index + 1} of {total}{reviewed}")
         self.item_label.setText(label)
         self.hint_label.setText(hint)
         self.back_btn.setEnabled(self._index > 0)
-        self.seek_requested.emit(seek_time)
+        if seek:
+            self.seek_to_current()
 
     def _go_back(self) -> None:
+        if self._refresh_timer.isActive():
+            self._refresh_stops()
         if self._index > 0:
             self._index -= 1
             self._show_stop()
 
     def _go_next(self) -> None:
+        if self._refresh_timer.isActive():
+            self._refresh_stops()
         self._index += 1
         self._show_stop()
 
     def _mark_and_next(self) -> None:
+        if self._refresh_timer.isActive():
+            self._refresh_stops()
         if self._index < len(self.stops):
             self._reviewed.add(self.stops[self._index][0])
+            self.progress_changed.emit()
         self._go_next()
 
     def _finish(self) -> None:
@@ -936,10 +994,24 @@ class ExportDialog(QDialog):
         self._refresh_privacy()
 
     def _request_guided_review(self) -> None:
-        # Keep the choices made so far; the caller restarts the sheet afterwards.
-        self.save_preferences(self._project)
         self.guided_review_requested = True
         self.reject()
+
+    def restore_choices(self, previous: ExportDialog) -> None:
+        """Keep the export draft and show the project's latest review state."""
+        self._folder = previous._folder
+        self._name_is_default = previous._name_is_default
+        self.name_edit.setText(previous.name_edit.text())
+        self.preset_buttons[previous.selected_preset().key].setChecked(True)
+        self.mute_source_audio_check.setChecked(previous.mute_source_audio_check.isChecked())
+        if self.burn_captions_check.isEnabled() and previous.burn_captions_check.isEnabled():
+            self.burn_captions_check.setChecked(previous.burn_captions_check.isChecked())
+        self.fps_combo.setCurrentIndex(previous.fps_combo.currentIndex())
+        self.audio_bitrate_combo.setCurrentIndex(previous.audio_bitrate_combo.currentIndex())
+        self.consent_check.setChecked(previous.consent_check.isChecked())
+        if not previous.more_widget.isHidden():
+            self._toggle_more()
+        self._refresh_destination()
 
     def _refresh_privacy(self, *_args) -> None:
         reviews_captions = self._reviews_captions()

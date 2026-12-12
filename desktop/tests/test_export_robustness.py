@@ -21,8 +21,8 @@ from neuroedit_desktop.captions import (
     cues_to_srt,
     cues_to_vtt,
 )
-from neuroedit_desktop.exporter import ExportSettings, ProjectExporter, resolve_ffmpeg
-from neuroedit_desktop.models import Annotation, ProjectState, TranscriptSegment
+from neuroedit_desktop.exporter import ExportCancelled, ExportError, ExportSettings, ProjectExporter, resolve_ffmpeg
+from neuroedit_desktop.models import Annotation, AudioTrack, ProjectState, TranscriptSegment
 
 SOFT = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 
@@ -39,9 +39,9 @@ def ffmpeg() -> str:
     return path
 
 
-def _make_video(ffmpeg: str, path: Path, seconds: float = 1.0, audio: bool = False) -> None:
+def _make_video(ffmpeg: str, path: Path, seconds: float = 1.0, audio: bool = False, fps: int = 30) -> None:
     cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-           f"testsrc=size=64x64:rate=30:duration={seconds}"]
+           f"testsrc=size=64x64:rate={fps}:duration={seconds}"]
     if audio:
         cmd += ["-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:a", "aac"]
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)]
@@ -109,15 +109,171 @@ def test_b_odd_request_exports_successfully(qt_app, tmp_path, monkeypatch, ffmpe
 
 # ------------------------------------------------------------------ c
 
-def test_c_overestimated_duration_still_gives_full_length(qt_app, tmp_path, monkeypatch, ffmpeg):
+@pytest.mark.parametrize("render", [False, True])
+def test_c_shortened_source_preserves_destination(qt_app, tmp_path, monkeypatch, ffmpeg, render):
     src = tmp_path / "short.mp4"
     _make_video(ffmpeg, src, seconds=1.0)  # 30 frames on disk
     project = ProjectState()
-    clip = project.add_clip(src, 2.0, 64, 64)  # probe claims 2 s
-    assert clip.display_duration == 2.0
+    project.add_clip(src, 2.0, 64, 64)  # saved before replacement
+    if render:
+        project.annotations.append(Annotation("a", 0, 0, "rect", "Overlay", "#ffee00"))
     out = tmp_path / "out.mp4"
-    _exporter(project, _settings(out), monkeypatch).export()
-    assert _frames(out) == 60
+    out.write_bytes(b"previous export")
+    exp = _exporter(project, _settings(out, fps=15), monkeypatch)
+    with pytest.raises(ExportError, match="short.*trim"):
+        exp.export()
+    assert out.read_bytes() == b"previous export"
+
+    # If metadata overstates the available frames, both decoders still have
+    # to detect the early end instead of holding the last available frame.
+    monkeypatch.setattr(exp, "_check_video_source_bounds", lambda: None)
+    with pytest.raises(ExportError, match="short.*(decoded|frames)"):
+        exp.export()
+    assert out.read_bytes() == b"previous export"
+
+
+def test_fast_export_preserves_final_source_interval_at_higher_fps(qt_app, tmp_path, monkeypatch, ffmpeg):
+    src = tmp_path / "in.mp4"
+    _make_video(ffmpeg, src, fps=10)
+    project = ProjectState()
+    project.add_clip(src, 1.04, 64, 64)  # less than half a source frame of rounding
+    out = tmp_path / "out.mp4"
+    _exporter(project, _settings(out, fps=60), monkeypatch).export()
+    assert _frames(out) == 63
+
+
+def test_slow_motion_repeats_last_valid_frame(qt_app, tmp_path, monkeypatch, ffmpeg):
+    src = tmp_path / "in.mp4"
+    _make_video(ffmpeg, src)
+    project = ProjectState()
+    project.add_clip(src, 1.0, 64, 64).speed = 0.5
+    out = tmp_path / "out.mp4"
+    _exporter(project, _settings(out, fps=60), monkeypatch).export()
+    assert _frames(out) == 120
+
+
+def test_one_unreadable_narration_among_good_tracks(qt_app, tmp_path, monkeypatch, ffmpeg):
+    src, bad = tmp_path / "in.mp4", tmp_path / "broken.m4a"
+    _make_video(ffmpeg, src, audio=True)
+    bad.write_bytes(b"not audio")
+    project = ProjectState()
+    project.add_clip(src, 1, 64, 64)
+    project.audio_tracks.extend([
+        AudioTrack("1", str(src), "Intro", duration=1),
+        AudioTrack("2", str(bad), "Explanation", duration=1),
+    ])
+    out = tmp_path / "out.mp4"
+    exp = _exporter(project, _settings(out), monkeypatch)
+    with pytest.raises(ExportError, match="Explanation"):
+        exp.export()
+    assert not out.exists()
+    project.audio_tracks[-1].volume = 0
+    assert exp.export() == []
+    assert exp._has_audio_stream(out, ffmpeg)
+
+
+@pytest.mark.parametrize("case", ["missing", "corrupt", "tracked"])
+def test_only_visible_mask_frames_are_required(qt_app, tmp_path, monkeypatch, ffmpeg, case):
+    src, bad = tmp_path / "in.mp4", tmp_path / "missing.png"
+    _make_video(ffmpeg, src)
+    project = ProjectState()
+    project.add_clip(src, 1, 64, 64)
+    mask = Annotation("a", 0, 0, "mask", "Landmark", "#ffee00", mask_path=str(bad))
+    if case == "corrupt":
+        bad.write_bytes(b"not an image")
+    elif case == "tracked":
+        first = tmp_path / "first.png"
+        image = QImage(64, 64, QImage.Format.Format_ARGB32)
+        image.fill(0)
+        assert image.save(str(first))
+        mask.type = "tracked-mask"
+        mask.mask_path = str(first)
+        mask.mask_frames = [{"time": 0, "mask_path": str(first)}, {"time": 0.5, "mask_path": str(bad)}]
+    project.annotations.append(mask)
+    out = tmp_path / "out.mp4"
+    exp = _exporter(project, _settings(out), monkeypatch)
+    with pytest.raises(ExportError, match="Landmark") as error:
+        exp.export()
+    assert error.value.details == str(bad)
+    assert not out.exists()
+    assert not exp._captures and not exp._qt_image_cache
+    mask.visible = False
+    assert exp.export() == []
+    assert _frames(out) == 30
+
+
+@pytest.mark.parametrize("render,cancel", [(False, False), (True, False), (False, True)])
+def test_encoder_session_failure_retries_once_unless_cancelled(
+    qt_app, tmp_path, monkeypatch, ffmpeg, render, cancel
+):
+    src, out = tmp_path / "in.mp4", tmp_path / "out.mp4"
+    _make_video(ffmpeg, src)
+    project = ProjectState()
+    project.add_clip(src, 1, 64, 64)
+    if render:
+        project.annotations.append(Annotation("a", 0, 0, "rect", "Overlay", "#ffee00"))
+    out.write_bytes(b"previous export")
+    encoders = []
+    real_popen = subprocess.Popen
+
+    def popen(cmd, **kwargs):
+        encoders.append(cmd[cmd.index("-c:v") + 1])
+        if encoders[-1] == "h264_videotoolbox":
+            cmd = [sys.executable, "-c", "import sys; sys.exit('cannot create compression session')"]
+        return real_popen(cmd, **kwargs)
+
+    exp = ProjectExporter(project, _settings(out), cancelled=lambda: cancel and bool(encoders))
+    monkeypatch.setattr(exp, "_has_encoder", lambda *_: True)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    if cancel:
+        with pytest.raises(ExportCancelled):
+            exp.export()
+        assert encoders == ["h264_videotoolbox"]
+        assert out.read_bytes() == b"previous export"
+    else:
+        assert exp.export() == []
+        assert encoders == ["h264_videotoolbox", "libx264"]
+        assert _frames(out) == 30
+
+
+def test_image_cache_limits_and_revisit(qt_app, tmp_path, monkeypatch):
+    project = ProjectState()
+    exp = _exporter(project, _settings(tmp_path / "out.mp4"), monkeypatch)
+    monkeypatch.setattr(exp, "_IMAGE_CACHE_BYTES", 2 * 64 * 64 * 4)
+    for i in range(3):
+        path = tmp_path / f"{i}.png"
+        image = QImage(64, 64, QImage.Format.Format_ARGB32)
+        image.fill(0xffcc0000 + i)
+        assert image.save(str(path))
+        clip = project.add_image_clip(path, 64, 64, 1)
+        frame = exp._frame_for_clip(clip, clip.start_time)
+        overlay = exp._read_overlay_image(clip.path, "Mask")
+        if i == 0:
+            first_frame, first_overlay = frame, overlay
+    first = project.clips[0]
+    assert first.path not in exp._image_cache and first.path not in exp._qt_image_cache
+    assert sum(im.nbytes for im in exp._image_cache.values()) <= exp._IMAGE_CACHE_BYTES
+    assert sum(im.sizeInBytes() for im in exp._qt_image_cache.values()) <= exp._IMAGE_CACHE_BYTES
+    assert (exp._frame_for_clip(first, 0) == first_frame).all()
+    assert exp._read_overlay_image(first.path, "Mask") == first_overlay
+
+
+def test_export_decoder_limit_and_revisit(qt_app, tmp_path, monkeypatch, ffmpeg):
+    project = ProjectState()
+    exp = _exporter(project, _settings(tmp_path / "out.mp4"), monkeypatch)
+    try:
+        for i in range(3):
+            path = tmp_path / f"{i}.mp4"
+            _make_video(ffmpeg, path)
+            clip = project.add_clip(path, 1, 64, 64)
+            frame = exp._frame_for_clip(clip, clip.start_time)
+            if i == 0:
+                first_frame, first_capture = frame, exp._captures[clip.path]
+        assert not first_capture.isOpened()
+        assert len(exp._captures) == len(exp._video_states) == 2
+        assert (exp._frame_for_clip(project.clips[0], 0) == first_frame).all()
+    finally:
+        exp._release_captures()
 
 
 # ------------------------------------------------------------------ d

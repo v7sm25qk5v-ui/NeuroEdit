@@ -55,7 +55,7 @@ def _ok(dialog):
 
 # ── export sheet privacy gate ────────────────────────────────────────────────
 
-def test_sheet_blocks_burned_captions_until_ticked_even_with_muted_audio(app):  # noqa: F811
+def test_sheet_blocks_burned_captions_until_ticked_even_with_muted_audio(app, writable_export_folder):  # noqa: F811
     project = _project()
     dialog = _checklist(project, burns_captions=True)
     assert not dialog.audio_check.isVisibleTo(dialog)
@@ -69,7 +69,7 @@ def test_sheet_blocks_burned_captions_until_ticked_even_with_muted_audio(app):  
     assert project.phi_review_progress.get("transcript") is True
 
 
-def test_sheet_has_no_caption_item_without_transcript_text(app):  # noqa: F811
+def test_sheet_has_no_caption_item_without_transcript_text(app, writable_export_folder):  # noqa: F811
     for project in (_project(None), _project("   ")):
         dialog = _checklist(project, burns_captions=True)
         assert not dialog.caption_check.isVisibleTo(dialog)
@@ -77,14 +77,14 @@ def test_sheet_has_no_caption_item_without_transcript_text(app):  # noqa: F811
         assert _ok(dialog).isEnabled()
 
 
-def test_sheet_has_no_caption_item_when_not_burned_in(app):  # noqa: F811
+def test_sheet_has_no_caption_item_when_not_burned_in(app, writable_export_folder):  # noqa: F811
     dialog = _checklist(_project(), burns_captions=False)
     assert not dialog.caption_check.isVisibleTo(dialog)
     _tick_required(dialog)
     assert _ok(dialog).isEnabled()
 
 
-def test_sheet_caption_item_prefilled_when_already_confirmed(app):  # noqa: F811
+def test_sheet_caption_item_prefilled_when_already_confirmed(app, writable_export_folder):  # noqa: F811
     project = _project()
     project.phi_review_progress = {"transcript": True}
     dialog = _checklist(project, burns_captions=True)

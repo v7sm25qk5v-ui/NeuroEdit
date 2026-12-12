@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QSettings
 
 from neuroedit_desktop import __version__, diagnostics
+from neuroedit_desktop.export_plan import source_fps
 from neuroedit_desktop.models import (
     CLIP_SPEEDS,
     SCHEMA_VERSION,
@@ -66,7 +67,11 @@ from neuroedit_desktop.models import (
     new_id,
 )
 from neuroedit_desktop import project_copy
-from neuroedit_desktop.project_store import ProjectStore
+from neuroedit_desktop.project_store import (
+    ProjectStore,
+    manifest_schema_version,
+    rebase_managed_assets,
+)
 from neuroedit_desktop.sam_backend import SamBackend
 from neuroedit_desktop.ui import styles as ui_styles
 from neuroedit_desktop.ui.branding import (
@@ -128,9 +133,7 @@ from neuroedit_desktop.ui.editor_panels import (
 )
 from neuroedit_desktop.ui.export_worker import ExportWorker
 from neuroedit_desktop.ui.styles import (
-    ACCENT_AMBER, ACCENT_CYAN, ACCENT_RED, ACCENT_SLIDES,
-    BG_CARD, BG_HOVER,
-    BORDER, BORDER_BRIGHT, PRIMARY,
+    ACCENT_CYAN, BG_CARD, BORDER, BORDER_BRIGHT,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIDEO_CANVAS,
 )
 from neuroedit_desktop.media_convert import (
@@ -146,7 +149,7 @@ from neuroedit_desktop.ui.tutorial import (
     build_default_steps,
     project_has_user_content,
 )
-from neuroedit_desktop.video_probe import probe_video
+from neuroedit_desktop.video_probe import VideoProbe, probe_video
 
 __all__ = [
     "AnnotationGraphicsItem",
@@ -177,33 +180,21 @@ __all__ = [
     "referenced_mask_paths",
 ]
 
-VIDEO_TYPES = [
-    ("educational", "Educational"),
-    ("case-study", "Case Study"),
-    ("surgical-report", "Surgical Report"),
-    ("conference", "Conference"),
-    ("training", "Training"),
-    ("research", "Research"),
-]
-
 TOOLS = [
-    ("select",  "↖",  "Select (V)"),
-    ("sam",     "⊕",  "SAM Segment (S)"),
-    ("rect",    "▭",  "Rectangle (R)"),
-    ("ellipse", "○",  "Ellipse (E)"),
-    ("arrow",   "↗",  "Arrow (A)"),
-    ("text",    "T",  "Text (T)"),
-    ("brush",   "✏",  "Freehand Brush / Highlight (B)"),
-    ("redact",  "█",  "Redact PHI (X) — burns an opaque box over patient identifiers"),
+    ("select", "Select", "V"),
+    ("arrow", "Arrow", "A"),
+    ("text", "Text", "T"),
+    ("rect", "Box", "R"),
+    ("ellipse", "Ellipse", "E"),
+    ("brush", "Brush", "B"),
+    ("sam", "SAM points", "S"),
+    ("redact", "Redact", "X"),
 ]
 
-PANELS: list[tuple[PanelType, str, str]] = [
-    ("sam",    "SAM",    ACCENT_CYAN),
-    ("labels", "Labels", PRIMARY),
-    ("tips",   "Tips",   ACCENT_AMBER),
-    ("slides", "Slides", ACCENT_SLIDES),
-    ("audio",  "Audio",  ACCENT_RED),
-]
+PANELS: dict[PanelType, str] = {
+    "edit": "Edit", "labels": "Labels", "slides": "Slides",
+    "audio": "Audio", "sam": "SAM", "tips": "Case plan",
+}
 
 # Seconds a clip file's stat result is trusted during playback ticks.
 _MEDIA_STAT_TTL = 1.0
@@ -240,7 +231,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._history_bytes_limit = 64 * 1024 * 1024
         self._restoring = False  # True while applying a history snapshot
         self._media_warnings_shown: set[str] = set()
-        self._media_problem_cache: dict[tuple[str, str, int, int], str | None] = {}
+        self._media_problem_cache: dict[tuple[str, str, int, int], VideoProbe | str | None] = {}
         # (media type, path) -> (monotonic time of last stat, cache key).
         # Split clips share a source and can reuse its readability check.
         self._media_stat_cache: dict[tuple[str, str], tuple[float, tuple[str, str, int, int]]] = {}
@@ -268,6 +259,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._build_central_ui()
         QApplication.instance().installEventFilter(self)
         self._build_statusbar()
+        self._apply_project_access()
         self._warn_if_newer_project(self.project)
         self._build_autosave()
         self._sam_probe_started = False
@@ -296,6 +288,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _preserve_unreadable_autosave(self, exc: Exception) -> None:
         """Move the unreadable autosave aside BEFORE anything can autosave over it."""
         bad_path = self.store.project_path
+        if ProjectStore.has_newer_manifest(bad_path):
+            self.store.is_read_only = True
+            QMessageBox.warning(
+                self, "Cannot read newer project",
+                "Update NeuroEdit to open this project. The original files were left in place.",
+            )
+            return
         try:
             preserved = ProjectStore.preserve_unreadable(bad_path)
         except Exception as move_exc:  # noqa: BLE001
@@ -455,7 +454,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.delete_annotation_action.triggered.connect(self._delete_selected_annotation)
 
         self.phi_review_action = QAction("Guided PHI Review…", self)
-        self.phi_review_action.triggered.connect(self._start_phi_review)
+        self.phi_review_action.triggered.connect(lambda *_: self._start_phi_review())
 
         self.export_movie_action = QAction("Export Movie…", self)
         self.export_movie_action.setShortcut(QKeySequence("Ctrl+E"))  # ⌘E on macOS
@@ -580,14 +579,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 globals()[name] = value
             if hasattr(editor_panels, name):
                 setattr(editor_panels, name, value)
-        global PANELS
-        PANELS = [
-            ("sam", "SAM", ui_styles.ACCENT_CYAN),
-            ("labels", "Labels", ui_styles.PRIMARY),
-            ("tips", "Tips", ui_styles.ACCENT_AMBER),
-            ("slides", "Slides", ui_styles.ACCENT_SLIDES),
-            ("audio", "Audio", ui_styles.ACCENT_RED),
-        ]
         editor_panels.TimelineCanvas.TRACKS = [
             ("video", "Video", ui_styles.TIMELINE_VIDEO),
             ("audio", "Audio", ui_styles.TIMELINE_AUDIO),
@@ -644,10 +635,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         # row 2 = the annotation drawing tools.
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
-        row1.setSpacing(8)
+        row1.setSpacing(4)
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
-        row2.setSpacing(8)
+        row2.setSpacing(4)
         outer = QVBoxLayout(header)
         outer.setContentsMargins(14, 7, 14, 7)
         outer.setSpacing(7)
@@ -671,12 +662,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         layout.addWidget(self._vdivider())
 
         # Undo / redo
-        for action, glyph, tip in [
-            (self.undo_action, "↶", "Undo (Ctrl+Z)"),
-            (self.redo_action, "↷", "Redo (Ctrl+Shift+Z)"),
+        for action, glyph in [
+            (self.undo_action, "↶"),
+            (self.redo_action, "↷"),
         ]:
             btn = QPushButton(glyph)
-            btn.setToolTip(tip)
+            btn.setAccessibleName(action.text())
+            btn.setToolTip(f"{action.text()} ({action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})")
             btn.setFixedSize(32, 32)
             btn.setProperty("role", "iconButton")
             btn.clicked.connect(action.trigger)
@@ -688,20 +680,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
         # Project name
         self.project_name = QLineEdit(self.project.project_name)
-        self.project_name.setFixedWidth(176)
+        self.project_name.setMinimumWidth(136)
+        self.project_name.setMaximumWidth(280)
+        self.project_name.setAccessibleName("Case name")
         self.project_name.setPlaceholderText("Project name")
         self.project_name.editingFinished.connect(self._project_name_changed)
-        layout.addWidget(self.project_name)
-
-        layout.addWidget(self._vdivider())
-
-        # Video type
-        self.video_type = QComboBox()
-        self.video_type.setFixedWidth(140)
-        for value, label in VIDEO_TYPES:
-            self.video_type.addItem(label, value)
-        self.video_type.currentIndexChanged.connect(self._video_type_changed)
-        layout.addWidget(self.video_type)
+        layout.addWidget(self.project_name, 2)
 
         # Right side of row 1: panel tabs + export
         row1.addStretch(1)
@@ -709,7 +693,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.panel_buttons: dict[str, QPushButton] = {}
         self.panel_group = QButtonGroup(self)
         self.panel_group.setExclusive(True)
-        for panel, label, color in PANELS:
+        for panel, label in PANELS.items():
             btn = QPushButton(label)
             btn.setProperty("role", "panelTab")
             btn.setCheckable(True)
@@ -722,7 +706,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 btn.setChecked(True)
 
         row1.addWidget(self._vdivider())
-
+        self.review_btn = QPushButton("Review PHI")
+        self.review_btn.setToolTip("Check footage, narration and captions for patient identifiers")
+        self.review_btn.clicked.connect(self.phi_review_action.trigger)
+        row1.addWidget(self.review_btn)
         self.export_btn = QPushButton("Export")
         self.export_btn.setProperty("variant", "emerald")
         self.export_btn.setFixedHeight(32)
@@ -736,12 +723,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.tool_buttons: dict[str, QPushButton] = {}
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
-        for tool, char, tip in TOOLS:
-            btn = QPushButton(char)
-            btn.setToolTip(tip)
-            btn.setFixedSize(30, 30)
+        for tool, label, key in TOOLS:
+            btn = QPushButton(label)
+            btn.setToolTip(f"{label} ({key})")
+            btn.setFixedHeight(30)
             btn.setCheckable(True)
-            btn.setProperty("role", "iconButton")
+            btn.setProperty("role", "panelTab")
             btn.clicked.connect(lambda _=False, t=tool: self._set_tool(t))
             self.tool_group.addButton(btn)
             self.tool_buttons[tool] = btn
@@ -750,7 +737,14 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 btn.setChecked(True)
 
         layout.addWidget(self._vdivider())
-
+        self.tool_hint = QLabel()
+        self.tool_hint.setProperty("role", "muted")
+        layout.addWidget(self.tool_hint)
+        self.draw_options = QWidget()
+        layout = QHBoxLayout(self.draw_options)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        row2.addWidget(self.draw_options)
         # Color swatches
         self.swatch_group = QButtonGroup(self)
         self.swatch_group.setExclusive(True)
@@ -783,9 +777,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
         # Stroke width slider
         self.width_slider = QSlider(Qt.Orientation.Horizontal)
+        self.width_slider.setAccessibleName("Stroke width")
         self.width_slider.setRange(1, 20)
         self.width_slider.setValue(self.project.draw_width)
-        self.width_slider.setFixedWidth(80)
+        self.width_slider.setFixedWidth(68)
         self.width_slider.valueChanged.connect(self._width_changed)
         layout.addWidget(self.width_slider)
 
@@ -799,8 +794,9 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
         # Label selector
         self.label_input = QComboBox()
+        self.label_input.setAccessibleName("Annotation label")
         self.label_input.setEditable(True)
-        self.label_input.setFixedWidth(176)
+        self.label_input.setFixedWidth(154)
         self.label_input.addItem("")
         for label, _color in ANATOMY_PRESETS:
             self.label_input.addItem(label)
@@ -822,7 +818,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         vbox = QVBoxLayout(container)
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
-        header.setMinimumWidth(header.sizeHint().width())
         header_scroll = QScrollArea()
         header_scroll.setObjectName("headerScroll")
         header_scroll.setWidget(header)
@@ -982,7 +977,9 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.media_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.media_scroll.setMinimumWidth(250)
         self.media_scroll.setMinimumHeight(0)
-        splitter.addWidget(self.media_scroll)
+        self._media_stack = QStackedWidget()
+        self._media_stack.addWidget(self.media_scroll)
+        splitter.addWidget(self._media_stack)
         splitter.addWidget(video_column)
 
         # Right panel
@@ -992,6 +989,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.sam_panel = SamPanel(self.project)
         self.labels_panel = LabelsPanel(self.project)
         self.tips_panel = TipsPanel(self.project)
+        self.tips_panel.video_type.activated.connect(self._video_type_changed)
         self.slides_panel = SlideEditorPanel(self.project)
         self.audio_panel = AudioPanel(
             self.project,
@@ -1041,10 +1039,11 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.audio_panel.seek_requested.connect(self._seek_global)
         self.audio_panel.export_captions_requested.connect(self._export_captions)
 
-        for panel_widget in (
-            self.sam_panel, self.labels_panel, self.tips_panel,
-            self.slides_panel, self.audio_panel,
-        ):
+        self.inspector_panels = {
+            "labels": self.labels_panel, "slides": self.slides_panel,
+            "audio": self.audio_panel, "sam": self.sam_panel, "tips": self.tips_panel,
+        }
+        for panel_widget in self.inspector_panels.values():
             self.panels.addWidget(panel_widget)
 
         self.panel_scroll = QScrollArea()
@@ -1113,16 +1112,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 shortcut.activated.connect(callback)
                 self.editor_shortcuts[name].append(shortcut)
         self.tool_shortcuts: dict[str, QShortcut] = {}
-        for tool, sequence in (
-            ("select", "V"),
-            ("sam", "S"),
-            ("rect", "R"),
-            ("ellipse", "E"),
-            ("arrow", "A"),
-            ("text", "T"),
-            ("brush", "B"),
-            ("redact", "X"),
-        ):
+        for tool, _label, sequence in TOOLS:
             shortcut = QShortcut(QKeySequence(sequence), self.video_view)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda selected=tool: self._set_tool(selected))
@@ -1137,18 +1127,15 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     # ── Refresh ───────────────────────────────────────────────────────────
 
     def refresh(self) -> None:
+        review = getattr(self, "_phi_review_panel", None)
+        if review is not None and review.project is not self.project:
+            review.reject()
         if (getattr(self.video_view, "showing_scrub_frame", False)
                 and self.video_view.annotation_item.project is not self.project):
             self._seek_global(self.project.current_time)
         self.project_name.blockSignals(True)
         self.project_name.setText(self.project.project_name)
         self.project_name.blockSignals(False)
-
-        idx = self.video_type.findData(self.project.video_type)
-        if idx >= 0:
-            self.video_type.blockSignals(True)
-            self.video_type.setCurrentIndex(idx)
-            self.video_type.blockSignals(False)
 
         self.label_input.blockSignals(True)
         self.label_input.setEditText(self.project.draw_label)
@@ -1159,11 +1146,19 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.width_slider.blockSignals(False)
         self.width_label.setText(f"{self.project.draw_width}px")
 
-        # Tool buttons
-        for btn in self.tool_group.buttons():
-            tool_char = btn.text()
-            tool_id = next((t for t, c, _ in TOOLS if c == tool_char), None)
-            btn.setChecked(tool_id == self.project.active_tool)
+        tool = self.project.active_tool
+        for key, btn in self.tool_buttons.items():
+            btn.setChecked(key == tool)
+        hints = {
+            "select": "Select a label to move or resize it." if self.project.annotations else "",
+            "sam": "Click the image to place segmentation points.",
+            "redact": "Drag over identifiers. The box covers the entire video by default.",
+        }
+        self.tool_hint.setText(hints.get(tool, ""))
+        self.tool_hint.setVisible(bool(self.tool_hint.text()))
+        self.draw_options.setVisible(tool not in hints)
+        self.width_slider.setVisible(tool != "text")
+        self.width_label.setVisible(tool != "text")
 
         # Color swatches
         for color, btn in self._swatch_buttons.items():
@@ -1173,30 +1168,11 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             if btn.styleSheet() != style:
                 btn.setStyleSheet(style)
 
-        # Panel tabs — active tab gets its accent color
-        for panel, label, accent in PANELS:
-            btn = self.panel_buttons[panel]
-            active = panel == self.project.active_panel
-            btn.setChecked(active)
-            border = accent if active else "transparent"
-            bg = f"rgba({QColor(accent).red()}, {QColor(accent).green()}, {QColor(accent).blue()}, 0.18)" if active else "transparent"
-            weight = "700" if active else "600"
-            style = (
-                f"QPushButton {{ background: {bg}; border: 1px solid {border};"
-                f"  color: {TEXT_PRIMARY if active else TEXT_SECONDARY};"
-                f"  font-weight: {weight}; }}"
-                f"QPushButton:hover {{ background: {BG_HOVER}; color: {TEXT_PRIMARY};"
-                f" border-color: {BORDER_BRIGHT}; }}"
-                f"QPushButton:focus {{ border-color: {ui_styles.SELECTION_OUTLINE}; }}"
-            )
-            if btn.styleSheet() != style:
-                btn.setStyleSheet(style)
-
-        # Panel stack
-        for i, (panel, *_) in enumerate(PANELS):
-            if panel == self.project.active_panel:
-                self.panels.setCurrentIndex(i)
-                break
+        active = self.project.active_panel
+        self.panel_buttons.get(active, self.panel_buttons["edit"]).setChecked(True)
+        self.panel_scroll.setVisible(active in self.inspector_panels)
+        if active in self.inspector_panels:
+            self.panels.setCurrentWidget(self.inspector_panels[active])
         # Importing the optional SAM runtime competes with playback and can
         # delay an immediate quit. Only probe when the editor shows SAM.
         if (self.project.active_panel == "sam" and not self._sam_probe_started
@@ -1227,8 +1203,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.project.deidentified_confirmed = False
         self.project.audio_reviewed_for_phi = False
         self.project.phi_review_progress = {}
+        if hasattr(self, "tips_panel"):
+            self.tips_panel.sync_review_checks()
+        review = getattr(self, "_phi_review_panel", None)
+        if review is not None and review.project is self.project:
+            review.invalidate_progress()
         project_path = getattr(getattr(self, "store", None), "project_path", None)
-        if isinstance(project_path, Path):
+        if isinstance(project_path, Path) and not getattr(self.store, "is_read_only", False):
             try:
                 (project_path.parent / ".neuroedit-thumbnail.jpg").unlink()
             except OSError:
@@ -1251,6 +1232,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _confirm_project_replacement(self) -> bool:
         self._flush_pending_edits()
+        self._finish_pending_autosave(wait=True)
         if self._has_active_background_job():
             QMessageBox.information(
                 self,
@@ -1258,7 +1240,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 "Finish or cancel the current export or SAM job before changing projects.",
             )
             return False
-        if not self.dirty:
+        if not self.dirty or getattr(self.store, "is_read_only", False):
             return True
         reply = QMessageBox.question(
             self,
@@ -1280,6 +1262,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         *, history: tuple[list[bytes], list[bytes]] | None = None,
     ) -> None:
         self._flush_pending_edits()  # record it against the project it belongs to
+        self._finish_pending_autosave(wait=True)
+        self._cancel_restored_media_check()
         self._cancel_scrub_preview()
         overlay = getattr(self, "_tutorial_overlay", None)
         if overlay is not None:
@@ -1298,6 +1282,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.store = store
         self.project = project
         self.dirty = False
+        if hasattr(self, "_header_widget"):
+            self._apply_project_access()
         if hasattr(self, "_media_warnings_shown"):
             self._media_warnings_shown.clear()
         if hasattr(self, "_media_problem_cache"):
@@ -1314,14 +1300,35 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _warn_if_newer_project(self, project: ProjectState) -> None:
         if project.loaded_schema_version <= SCHEMA_VERSION:
             return
-        project.loaded_schema_version = SCHEMA_VERSION  # warn once per load
         QMessageBox.warning(
             self, "Project from a newer version",
-            "This project was saved by a newer version of NeuroEdit. It opened, but "
-            "some information may not be understood by this version, and saving it "
-            "here may lose that information. Consider keeping a copy of the original "
-            "file before saving.",
+            "This project was saved by a newer version of NeuroEdit and opened "
+            "read-only. To edit it here, use File → Save a Compatible Copy. "
+            "The copy may lose information this version cannot read.",
         )
+
+    def _apply_project_access(self) -> None:
+        read_only = self.store.is_read_only
+        # A future autosave that could not be parsed has no compatible content to save.
+        can_save = not read_only or self.project.loaded_schema_version > SCHEMA_VERSION
+        self.save_action.setEnabled(can_save)
+        self.save_as_action.setEnabled(can_save)
+        self.setAcceptDrops(not read_only)
+        for widget in (
+            self._header_widget, self.media_panel, self.panels, self.timeline,
+            self.timeline.toolbar_scroll, self.video_view, self.take_still_btn,
+        ):
+            widget.setEnabled(not read_only)
+        for action in (
+            self.import_video_action, self.link_video_folder_action,
+            self.import_image_action, self.relink_media_action,
+            self.split_clip_action, self.duplicate_annotation_action,
+            self.delete_annotation_action, self.phi_review_action,
+            self.tutorial_action, self.export_movie_action, self.export_captions_action,
+        ):
+            action.setEnabled(not read_only)
+        self.save_as_action.setText("Save a Compatible Copy…" if read_only else "Save Project As…")
+        self._update_title()
 
     def _adopt_history(self, undo: list[bytes], redo: list[bytes]) -> None:
         """Keep an existing undo session (Save As copies the document, it does
@@ -1337,22 +1344,22 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _migrate_history_payloads(
         self, payloads: list[bytes], old_root: Path, new_root: Path, name: str,
-        copied: set[Path] | None = None,
+        copied: dict[Path, Path],
     ) -> list[bytes]:
         """Point old undo/redo snapshots at the migrated copies of managed assets
         (and the new project name). A snapshot that cannot be migrated keeps its
         old-folder paths, which still resolve because Save As never deletes the
         original folder's assets.
 
-        With ``copied``, nothing is copied: only paths whose copy is in that set
-        are rewritten, and other files keep their old paths. (Copying per snapshot
-        re-copied every imported video once per undo step.)"""
-        copy_file = None if copied is None else (lambda _source, destination: destination in copied)
+        Reuse the live project's copy plan, including renamed collisions."""
         migrated = []
         for payload in payloads:
             try:
                 snapshot_project = ProjectState.from_dict(json.loads(payload))
-                self._migrate_managed_assets(snapshot_project, old_root, new_root, copy_file)
+                self._migrate_managed_assets(
+                    snapshot_project, old_root, new_root,
+                    lambda source, _destination: copied.get(source),
+                )
                 snapshot_project.project_name = name
                 migrated.append(self._snapshot_payload(self._snapshot(snapshot_project.to_dict())))
             except Exception:
@@ -1361,7 +1368,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _mark_project_metadata_dirty(self) -> None:
         self._autosave_snapshot = None
-        self.dirty = True
+        self._record_dirty()
         self._update_title()
 
     def _invalidate_project_end_time(self) -> None:
@@ -1456,6 +1463,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         dlg.exec()
 
     def start_tutorial(self) -> None:
+        if getattr(self.store, "is_read_only", False):
+            return
         existing = getattr(self, "_tutorial_overlay", None)
         if existing is not None and not existing.isHidden():
             existing.close()
@@ -1492,7 +1501,9 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             and not self.project.slides
             and not self.project.annotations
         )
-        if is_scratch and not self.dirty and self.store.project_path.parent != root:
+        if (is_scratch and not self.dirty and self.store.project_path.parent != root
+                and not self.store.is_read_only
+                and not ProjectStore.has_newer_manifest(root / "project.json")):
             self.store = ProjectStore.create(root)
         self.statusBar().showMessage(f"New projects will be stored in {root}", 5000)
 
@@ -1506,6 +1517,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             has_content = False
         if not has_content:
             return
+        if ProjectStore.has_newer_manifest(new_root / "project.json"):
+            QMessageBox.warning(
+                self, "Storage location contains a newer project",
+                "Choose another storage location to preserve the project already there.",
+            )
+            return
         reply = QMessageBox.question(
             self,
             "Copy existing autosave data?",
@@ -1518,6 +1535,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        self._finish_pending_autosave(wait=True)
         error = migrate_storage_root(old_root, new_root)
         if error:
             QMessageBox.warning(
@@ -1529,39 +1547,86 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return
         # Re-point the open scratch store if it lived under the old root, so
         # future autosaves land in the migrated copy.
-        try:
-            rel = self.store.project_path.relative_to(old_root)
-            self.store = ProjectStore(project_path=new_root / rel)
-        except ValueError:
-            pass
+        if not self.store.is_read_only and self.store.project_path.parent == old_root:
+            self._flush_pending_edits()
+            dirty = self.dirty
+
+            def relocated(data):
+                data["managed_asset_root"] = str(old_root)
+                rebase_managed_assets(data, new_root)
+                del data["managed_asset_root"]
+                return data
+
+            def relocate_history(stack):
+                return [self._snapshot_payload(relocated(json.loads(payload))) for payload in stack]
+
+            self._activate_project(
+                ProjectStore(new_root / self.store.project_path.name),
+                ProjectState.from_dict(relocated(self.project.to_dict())),
+                history=(relocate_history(self._undo_stack), relocate_history(self._redo_stack)),
+            )
+            self.dirty = dirty
+            self._load_active_clip()
+            self.refresh()
+            self._update_title()
         self.statusBar().showMessage(
             "Autosave data copied to the new location (originals kept).", 6000
         )
 
-    def _start_phi_review(self) -> None:
-        dialog = PhiReviewDialog(self.project, self)
-        dialog.seek_requested.connect(self._seek_global)
-        dialog.review_completed.connect(self._phi_review_completed)
-        result = dialog.exec()
-        # Persist per-stop progress complete or not, so a paused review
-        # resumes at the first unreviewed section — even after reopening.
-        self.project.phi_review_progress = dialog.progress_dict()
-        self._mark_dirty(history=False)
-        if result != QDialog.DialogCode.Accepted and dialog.stops:
-            done = len(dialog.progress_dict())
-            self.statusBar().showMessage(
-                f"PHI review paused — {done} of {len(dialog.stops)} sections "
-                "reviewed. Resume any time from Edit → Guided PHI Review.",
-                6000,
+    def _start_phi_review(self, on_finished: Callable[[], None] | None = None) -> None:
+        panel = getattr(self, "_phi_review_panel", None)
+        if panel is not None:
+            panel.jump_btn.setFocus()
+            return
+        self._flush_pending_edits()
+        panel = PhiReviewDialog(self.project, self)
+        panel.setWindowFlags(Qt.WindowType.Widget)
+        self._phi_review_panel = panel
+        self.review_btn.setEnabled(False)
+
+        def seek_section(time_s: float) -> None:
+            if self._timeline_playing:
+                self._toggle_play()
+            self._seek_global(time_s)
+            self.timeline.scroll.ensureVisible(
+                round(time_s * self.project.zoom) + self.timeline.canvas.LABEL_W, 0,
             )
 
-    def _phi_review_completed(self) -> None:
-        self.project.phi_review_confirmed = True
-        self._mark_dirty(history=False)
-        self.refresh()
-        self.statusBar().showMessage(
-            "PHI review complete — recorded in the project and export report.", 6000
-        )
+        def save_progress() -> None:
+            if self.project is panel.project:
+                self.project.phi_review_progress = panel.progress_dict()
+                self._mark_project_metadata_dirty()
+
+        def finish(result: int) -> None:
+            self._phi_review_panel = None
+            self.review_btn.setEnabled(True)
+            self._media_stack.removeWidget(panel)
+            panel.deleteLater()
+            if on_finished is not None:
+                QTimer.singleShot(0, self, on_finished)
+            if self.project is not panel.project:
+                return
+            if result == QDialog.DialogCode.Accepted:
+                self.project.phi_review_confirmed = True
+                self.tips_panel.refresh()
+                self._mark_project_metadata_dirty()
+                self.statusBar().showMessage(
+                    "PHI review complete — recorded in the project and export report.", 6000
+                )
+            elif panel.stops:
+                done = len(panel.progress_dict())
+                self.statusBar().showMessage(
+                    f"PHI review paused — {done} of {len(panel.stops)} sections reviewed. "
+                    "Resume any time from Edit → Guided PHI Review.",
+                    6000,
+                )
+        panel.seek_requested.connect(seek_section)
+        panel.progress_changed.connect(save_progress)
+        panel.finished.connect(finish)
+        self._media_stack.addWidget(panel)
+        self._media_stack.setCurrentWidget(panel)
+        panel.seek_to_current()
+        panel.jump_btn.setFocus()
 
     def _maybe_show_first_run_tutorial(self) -> None:
         self._maybe_prompt_storage_location()
@@ -1635,6 +1700,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         return reply == QMessageBox.StandardButton.Discard
 
     def _new_project(self) -> None:
+        root = default_project_root()
+        if ProjectStore.has_newer_manifest(root / "project.json"):
+            QMessageBox.warning(
+                self, "Autosave folder contains a newer project",
+                "Choose another location in File → Project Storage Location to start a new project.",
+            )
+            return
         if getattr(self, "_autosave_blocked_path", None) == self.store.project_path:
             QMessageBox.warning(
                 self, "New Project unavailable",
@@ -1661,7 +1733,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                     return  # Save As was cancelled or failed; keep the case open
         elif not self._confirm_project_replacement() or not self._resolve_autosave_root_case():
             return
-        self._activate_project(ProjectStore.create(default_project_root()), ProjectState())
+        self._activate_project(ProjectStore.create(root), ProjectState())
         self._load_active_clip()
         self.refresh()
         self._update_title()
@@ -1684,8 +1756,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return
         self._activate_project(store, project)
         self._add_to_recent(Path(path))
-        self._validate_loaded_project_media("Open project")
-        self._load_active_clip()
+        self._start_restored_media_check("Open project")
         self._log_project_load(load_start, "dialog")
         self.refresh()
 
@@ -1694,7 +1765,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return
         self._flush_pending_edits()
         if (self.store.project_path.parent == default_project_root()
-                or self.store.project_path == self._autosave_blocked_path):
+                or self.store.project_path == self._autosave_blocked_path
+                or getattr(self.store, "is_read_only", False)):
             # Still in autosave location — prompt for a real save destination
             self._save_project_as()
             return
@@ -1776,6 +1848,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return False
         if error is not None:
             raise error
+        if cancel.is_set():  # Cancel arrived after the worker's final check.
+            for job in jobs:
+                job.destination.unlink(missing_ok=True)
+            return False
         return True
 
     @staticmethod
@@ -1795,6 +1871,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             pass
 
     def _save_in_place(self) -> None:
+        self._finish_pending_autosave(wait=True)
         try:
             self.store.save(self.project)
             self.dirty = False
@@ -1829,12 +1906,19 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _save_project_as(self) -> None:
         if self._save_in_progress:
             return
+        self._finish_pending_autosave(wait=True)
         project_folder = self._ask_save_destination()
         if project_folder is None:
             return
         name = project_folder.name.strip()
         project_path = project_folder / "project.json"
         old_root = self.store.project_path.parent
+        if ProjectStore.has_newer_manifest(project_path):
+            QMessageBox.warning(
+                self, "Choose another folder",
+                "This folder contains a newer project. Save the compatible copy elsewhere.",
+            )
+            return
         if project_path == self.store.project_path:
             self._save_in_place()
             return
@@ -1865,17 +1949,28 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self._toggle_play()  # don't decode video while copying it
         staged_project = copy.deepcopy(self.project)
         staged_project.project_name = name
+        staged_project.loaded_schema_version = staged_project.schema_version
         folder_existed = project_folder.exists()
-        pairs: list[tuple[Path, Path]] = []
+        copies: dict[Path, Path] = {}
+        reserved: set[Path] = set()
+
+        def plan_copy(source: Path, destination: Path) -> Path:
+            if source not in copies:
+                candidate = destination
+                counter = 1
+                while candidate in reserved or candidate.exists() or candidate.is_symlink():
+                    counter += 1
+                    candidate = destination.with_name(f"{counter}-{destination.name}")
+                reserved.add(candidate)
+                copies[source] = candidate
+            return copies[source]
+
         try:
             # Plan first (validation only, fast), copy once in the background,
             # and write project.json last, so a failed save never leaves a
             # project file pointing at missing media.
-            self._migrate_managed_assets(
-                staged_project, old_root, project_folder,
-                lambda source, destination: pairs.append((source, destination)) or True,
-            )
-            jobs = project_copy.plan_copies(pairs)
+            self._migrate_managed_assets(staged_project, old_root, project_folder, plan_copy)
+            jobs = project_copy.plan_copies(list(copies.items()), exclusive=True)
             problem = project_copy.space_problem(jobs, project_folder)
             if problem:
                 raise OSError(problem)
@@ -1884,12 +1979,16 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 self._remove_empty_save_folder(project_folder, folder_existed)
                 self.statusBar().showMessage("Save cancelled. The project was not saved.", 5000)
                 return
-            staged_store.save(staged_project)
-            copied = {destination for _source, destination in pairs}
-            history = (
-                self._migrate_history_payloads(self._undo_stack, old_root, project_folder, name, copied),
-                self._migrate_history_payloads(self._redo_stack, old_root, project_folder, name, copied),
-            )
+            try:
+                history = (
+                    self._migrate_history_payloads(self._undo_stack, old_root, project_folder, name, copies),
+                    self._migrate_history_payloads(self._redo_stack, old_root, project_folder, name, copies),
+                )
+                staged_store.save(staged_project)
+            except Exception:
+                for job in jobs:
+                    job.destination.unlink(missing_ok=True)
+                raise
         except Exception as exc:
             self._remove_empty_save_folder(project_folder, folder_existed)
             QMessageBox.critical(self, "Save failed", str(exc))
@@ -1907,13 +2006,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     @staticmethod
     def _migrate_managed_assets(
         project: ProjectState, old_root: Path, new_root: Path,
-        copy_file: Callable[[Path, Path], bool] | None = None,
+        copy_file: Callable[[Path, Path], Path | None] | None = None,
     ) -> None:
         """Copy app-managed assets into Save As and rewrite their project paths.
 
         With ``copy_file``, nothing is copied here: it is called with each
-        (source, destination) after validation, and the path is rewritten only
-        when it returns True. Save As uses this to plan one background copy."""
+        (source, destination) after validation and returns the planned path
+        or None to keep the original path."""
         def migrate(path_str: str | None) -> str | None:
             if not path_str:
                 return path_str
@@ -1949,7 +2048,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             if destination.exists() and destination.stat().st_nlink > 1:
                 raise ValueError(f"Hard-linked managed destination: {destination}")
             if copy_file is not None:
-                return str(destination) if copy_file(source, destination) else path_str
+                return str(copy_file(source, destination) or source)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
             return str(destination)
@@ -2017,8 +2116,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return
         self._activate_project(store, project)
         self._add_to_recent(path)
-        self._validate_loaded_project_media("Open recent project")
-        self._load_active_clip()
+        self._start_restored_media_check("Open recent project")
         self._log_project_load(load_start, "recent")
         self.refresh()
 
@@ -2045,7 +2143,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _update_title(self) -> None:
         prefix = "• " if self.dirty else ""
-        self.setWindowTitle(f"{prefix}NeuroEdit — {self.project.project_name}")
+        read_only = " (Read-only)" if getattr(self.store, "is_read_only", False) else ""
+        self.setWindowTitle(f"{prefix}NeuroEdit — {self.project.project_name}{read_only}")
 
     def _import_video(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -2108,14 +2207,11 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _add_video_clip(self, video_path: Path):
         with diagnostics.timed("media_probe"):
-            duration, width, height = probe_video(video_path)
-        if duration <= 0:
-            duration = 5.0
-            self.statusBar().showMessage(
-                f"Could not read duration for {video_path.name}; using a temporary 5s clip.",
-                5000,
-            )
-        return self.project.add_clip(video_path, duration=duration, width=width, height=height)
+            probe = probe_video(video_path)
+        if probe is None:
+            self.statusBar().showMessage(f"Could not read {video_path.name}.", 5000)
+            return None
+        return self.project.add_clip(video_path, probe.duration, probe.width, probe.height)
 
     def _import_media_file(self, path: str) -> None:
         self._import_media_files([Path(path)])
@@ -2211,19 +2307,17 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         for path in self._import_paths:
             suffix = path.suffix.lower()
             if suffix in VIDEO_EXTENSIONS:
-                values, signature, media_path, _created, error = metadata.get(
-                    path, ((0, 0, 0), None, path, False, None)
+                probe, signature, media_path, _created, error = metadata.get(
+                    path, (None, None, path, False, None)
                 )
-                duration, width, height = values
-                if (math.isfinite(duration) and duration > 0 and width > 0 and height > 0
-                        and signature == MediaImportWorker._file_signature(media_path)):
-                    clip = self.project.make_clip(media_path, duration, width, height)
+                if probe is not None and signature == MediaImportWorker._file_signature(media_path):
+                    clip = self.project.make_clip(media_path, probe.duration, probe.width, probe.height)
                     new_clips.append(clip)
                     if media_path != path:
                         clip.name = path.stem  # keep the name the user knows
                         converted += 1
                         unused_copies.discard(media_path)
-                    self._media_problem_cache[(clip.media_type, clip.path, *signature)] = None
+                    self._media_problem_cache[(clip.media_type, clip.path, *signature)] = probe
                 else:
                     failures.append(f"{path.name} ({error})" if error else path.name)
             elif suffix in IMAGE_EXTENSIONS:
@@ -2318,17 +2412,14 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                     "MPG files are converted to a working copy when they are added. "
                     "Use Add Video Files to add it, or relink to an MP4, MOV, M4V, AVI, or WebM file."
                 )
-            try:
-                duration, width, height = probe_video(path)
-            except Exception:  # noqa: BLE001
-                return "The replacement video could not be read."
+            probe = probe_video(path)
             required = max(item.trim_end, item.effective_source_out_limit, item.source_out_limit or 0)
-            if not math.isfinite(duration) or duration <= 0 or width <= 0 or height <= 0 or duration < required:
+            if probe is None or not probe.covers(required):
                 return "The replacement video is unreadable or shorter than the clip's source bounds."
             if item.source_out_limit is None:
                 item.source_out_limit = item.effective_source_out_limit
             item.path = str(path)
-            item.duration, item.width, item.height = duration, width, height
+            item.duration, item.width, item.height = probe.duration, probe.width, probe.height
             item.thumbnail_path = None
         elif kind == "audio":
             if path.suffix.lower() not in {".wav", ".mp3", ".m4a", ".aac", ".aiff", ".caf"}:
@@ -2420,19 +2511,18 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         elif kind == "slide":
             slide = next((s for s in self.project.slides if s.id == item_id), None)
             if slide:
-                self.project.active_panel = "slides"
+                self._set_panel("slides")
                 self._seek_global(slide.start_time)
                 self.slides_panel.select_slide(item_id)
         elif kind == "audio":
             track = next((t for t in self.project.audio_tracks if t.id == item_id), None)
             if track:
-                self.project.active_panel = "audio"
+                self._set_panel("audio")
                 self._seek_global(track.start_time)
                 self.audio_panel.select_track(item_id)
         elif kind == "annotation":
             annotation = self._find_annotation(item_id)
             if annotation:
-                self.project.active_panel = "labels"
                 self.project.selected_annotation_id = annotation.id
                 self._set_panel("labels")
                 self._seek_global(annotation.frame_time)
@@ -2515,18 +2605,20 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.project.split_clip_for_gap(clip, time_s, gap_duration)
 
     @staticmethod
-    def _clip_media_problem(clip: VideoClip) -> str | None:
+    def _probe_source(clip: VideoClip) -> VideoProbe | str | None:
         path = Path(clip.path)
-        if not path.exists():
+        if not path.is_file():
             return "file is missing"
         if clip.media_type == "image":
-            if QImage(str(path)).isNull():
-                return "image could not be read"
-            return None
-        duration, width, height = probe_video(path)
-        if duration <= 0 or width <= 0 or height <= 0:
-            return "video could not be read"
-        return None
+            return "image could not be read" if QImage(str(path)).isNull() else None
+        return probe_video(path) or "video could not be read"
+
+    @staticmethod
+    def _clip_media_problem(clip: VideoClip, probe: VideoProbe | str | None) -> str | None:
+        # Split clips share a probe, but may have different saved trim points.
+        if isinstance(probe, VideoProbe):
+            return None if probe.covers(clip.trim_end) else "video ends before the saved trim point"
+        return probe
 
     def _cached_clip_media_problem(self, clip: VideoClip) -> str | None:
         now = time.monotonic()
@@ -2543,8 +2635,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 key = (*source, -1, -1)
             self._media_stat_cache[source] = (now, key)
         if key not in self._media_problem_cache:
-            self._media_problem_cache[key] = self._clip_media_problem(clip)
-        return self._media_problem_cache[key]
+            self._media_problem_cache[key] = self._probe_source(clip)
+        return self._clip_media_problem(clip, self._media_problem_cache[key])
 
     def _validate_loaded_project_media(self, context: str) -> None:
         problems: list[tuple[VideoClip, str]] = []
@@ -2554,11 +2646,30 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 problems.append((clip, problem))
         self._report_loaded_project_media(context, problems)
 
+    def _cancel_restored_media_check(self) -> None:
+        cancel = getattr(self, "_startup_media_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        timer = getattr(self, "_startup_media_timer", None)
+        if timer is not None:
+            timer.stop()
+            timer.deleteLater()
+        self._startup_media_cancel = None
+        self._startup_media_timer = None
+        self._pending_media_checks = set()
+
+    def _media_check_pending(self, clip: VideoClip) -> bool:
+        return (clip.media_type, clip.path) in getattr(self, "_pending_media_checks", ())
+
     def _start_restored_media_check(self, context: str) -> None:
         """Check restored sources without waiting on disks or codecs on the UI thread."""
+        self._cancel_restored_media_check()
         if not self.project.clips:
             self._load_active_clip()
             return
+        self.player.setSource(QUrl())
+        self.video_view.show_black()
+        self.audio.setVolume(self.project.volume)
         project, store = self.project, self.store
         sources = {(clip.media_type, clip.path): copy.copy(clip) for clip in project.clips}
         preview = self._clip_at_time(project.current_time)
@@ -2566,7 +2677,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         if preview_source is not None:
             # Restore the frame under the playhead before checking the rest.
             sources = {preview_source: sources[preview_source], **sources}
-        check = self._clip_media_problem
+        self._pending_media_checks = set(sources)
+        if preview_source is None:
+            self._seek_global(project.current_time)
+        check = self._probe_source
         results = SimpleQueue()
         cancel = self._startup_media_cancel = threading.Event()
         timer = self._startup_media_timer = QTimer(self)
@@ -2580,48 +2694,48 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                     signature = (-1, -1)
                     try:
                         signature = MediaImportWorker._file_signature(Path(clip.path))
-                        problem = check(clip)
+                        probe = check(clip)
                     except Exception:  # noqa: BLE001 - report a failed probe as unavailable media
-                        problem = "file could not be checked"
-                    results.put((source, signature, problem))
+                        probe = "file could not be checked"
+                    results.put((source, signature, probe))
 
         def poll() -> None:
-            replaced = self.project is not project or self.store is not store
-            if replaced:
-                cancel.set()
+            if cancel.is_set() or self.store is not store:
                 timer.stop()
-                timer.deleteLater()
-                self._startup_media_timer = None
-                self._startup_media_cancel = None
                 return
             if results.empty():
                 return
+            project = self.project  # undo may replace the model during the scan
             current_sources = {(clip.media_type, clip.path) for clip in project.clips}
             while True:
                 try:
-                    source, signature, problem = results.get_nowait()
+                    source, signature, probe = results.get_nowait()
                 except Empty:
                     break
-                checked[source] = problem
+                checked[source] = probe
+                self._pending_media_checks.discard(source)
                 if source not in current_sources:
                     continue
                 key = (*source, *signature)
-                self._media_problem_cache.setdefault(key, problem)
+                self._media_problem_cache.setdefault(key, probe)
                 _, latest_key = self._media_stat_cache.setdefault(source, (time.monotonic(), key))
-                checked[source] = self._media_problem_cache.get(latest_key, problem)
-                if source == preview_source and not self._timeline_playing and self._scrub_project is None:
+                checked[source] = self._media_problem_cache.get(latest_key, probe)
+                if self._scrub_project is None:
                     active = self._clip_at_time(project.current_time)
                     if active is not None and (active.media_type, active.path) == source:
                         self.audio.setMuted(project.is_muted)
-                        self._seek_global(project.current_time)
+                        if self._timeline_playing:
+                            self._sync_player_to_timeline(play=True)
+                        else:
+                            self._seek_global(project.current_time)
             if len(checked) < len(sources):
                 return
-            timer.stop()
-            timer.deleteLater()
-            self._startup_media_timer = None
-            self._startup_media_cancel = None
-            problems = [(clip, problem) for clip in project.clips
-                        if (problem := checked.get((clip.media_type, clip.path))) is not None]
+            self._cancel_restored_media_check()
+            problems = [
+                (clip, problem) for clip in project.clips
+                if (probe := checked.get((clip.media_type, clip.path))) is not None
+                and (problem := self._clip_media_problem(clip, probe)) is not None
+            ]
             self._report_loaded_project_media(context, problems)
 
         timer.timeout.connect(poll)
@@ -2660,6 +2774,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         if not clip:
             self.player.stop()
             self.video_view.set_image(None)
+            return
+        if self._media_check_pending(clip):
             return
         problem = self._cached_clip_media_problem(clip)
         if problem is not None:
@@ -2703,11 +2819,13 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._mark_dirty()
 
     def _video_type_changed(self) -> None:
-        self.project.video_type = self.video_type.currentData()
+        self.project.video_type = self.tips_panel.video_type.currentData()
         self._mark_dirty()
 
     def _set_tool(self, tool: str) -> None:
         self.project.active_tool = tool
+        if tool == "sam":
+            self.project.active_panel = "sam"
         self._mark_dirty(history=False)
 
     def _set_panel(self, panel: PanelType) -> None:
@@ -2790,7 +2908,27 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._mark_dirty()
 
     def _step_frame(self, direction: int) -> None:
-        self._seek_global(self.project.current_time + direction / 30)
+        current = self.project.current_time
+        # At a cut, stepping left uses the clip immediately before it.
+        sample = max(0.0, current - 1e-7) if direction < 0 else current
+        clip = self._clip_at_time(sample)
+        slide = self._slide_at_time(sample)
+        fps = (
+            source_fps(Path(clip.path))
+            if clip and clip.media_type == "video" and (slide is None or slide.overlay)
+            else None
+        )
+        if fps is None or not math.isfinite(fps) or fps <= 0:
+            self._seek_global(current + direction / 30)
+            return
+        source_frame = clip.source_time_at(current) * fps
+        if direction > 0:
+            frame = math.floor(source_frame + 1e-6) + 1
+        else:
+            frame = math.ceil(source_frame - 1e-6) - 1
+        self._seek_global(
+            clip.timeline_time_at(min(clip.trim_end, max(clip.trim_start, frame / fps)))
+        )
 
     def _scrub_target_at(self, time_s: float) -> ScrubTarget | None:
         clip = self._clip_at_time(time_s)
@@ -3058,6 +3196,15 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self.video_view.update_annotations()
             return
 
+        if self._media_check_pending(clip):
+            self._pending_seek_ms = None
+            self._pending_play = False
+            self.player.pause()
+            if not self.player.source().isEmpty():
+                self.player.setSource(QUrl())
+            self.video_view.show_black()
+            return
+
         problem = self._cached_clip_media_problem(clip)
         if problem is not None:
             if getattr(self.video_view, "showing_scrub_frame", False):
@@ -3152,6 +3299,9 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._set_video_position(target_ms)
         if play and self._timeline_playing:
             self.player.play()
+        elif self.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState:
+            # A stopped Qt player remembers the seek but does not present a frame.
+            self.player.pause()
 
     def _set_video_position(self, target_ms: int, *, use_current_frame: bool = False) -> None:
         if getattr(self.video_view, "showing_scrub_frame", False):
@@ -3202,7 +3352,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             return None
         if nxt.path == active.path and abs(nxt.trim_start - active.trim_end) * 1000 <= 80:
             return None  # contiguous footage: the playing player runs straight on
-        if self._cached_clip_media_problem(nxt) is not None:
+        if self._media_check_pending(nxt) or self._cached_clip_media_problem(nxt) is not None:
             return None
         return nxt
 
@@ -3362,13 +3512,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._mark_dirty(review_relevant=True)
 
     def _update_annotation_duration(self, annotation_id: str, duration: float) -> None:
-        for ann in self.project.annotations:
-            if ann.id == annotation_id:
-                ann.ann_duration = max(0.0, duration)
-                break
-        self._mark_annotation_inspector_edit()
+        ann = self._find_annotation(annotation_id)
+        if ann is not None:
+            ann.ann_duration = max(0.0, duration)
+            self._mark_annotation_inspector_edit(duration_changed=ann)
 
-    def _mark_annotation_inspector_edit(self) -> None:
+    def _mark_annotation_inspector_edit(self, *, duration_changed: Annotation | None = None) -> None:
         # While a spinbox or slider gesture is open the edit is history-less
         # (review already reset when it began); the gesture's end pushes the
         # one undo snapshot. A direct call outside a gesture is a single step.
@@ -3382,7 +3531,15 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
                 or project.audio_reviewed_for_phi
                 or project.phi_review_progress
             )
-            self._mark_dirty(history=False, review_relevant=reconfirmed)
+            if reconfirmed:
+                self._invalidate_review_attestations()
+            self._autosave_snapshot = None
+            self._record_dirty()
+            self.video_view.update_annotations()
+            if duration_changed is not None:
+                self.labels_panel.refresh_selected_row(duration_changed)
+                self.timeline.refresh()
+            self._update_title()
         else:
             self._mark_dirty(review_relevant=True)
 
@@ -3490,7 +3647,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         # repaints itself, and neither the Labels list nor the timeline renders
         # annotation geometry, so rebuilding them per move only made drags
         # stutter. The full refresh happens once on edit_committed.
-        self.dirty = True
+        self._record_dirty()
         self._autosave_snapshot = None
         self._update_title()
 
@@ -3514,6 +3671,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         """Delete mask PNGs no longer referenced by the saved/live project or any
         undo/redo snapshot. Runs only at close so deleting a mask annotation stays undoable
         for the whole session."""
+        if getattr(self.store, "is_read_only", False):
+            return
         if getattr(self, "_preserved_unreadable", None) is not None:
             return  # a preserved unreadable autosave may still reference these assets
         if any(self.store.project_path.parent.glob("project.unreadable-*.json")):
@@ -3526,9 +3685,15 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         if self.store.project_path.exists():
             # A clean New project can share the prior autosave folder without
             # replacing its project.json. Keep that saved document recoverable.
-            with self.store.project_path.open("r", encoding="utf-8") as handle:
-                snapshots.append(json.load(handle))
-        delete_orphan_masks(masks_dir, referenced_mask_paths(snapshots))
+            saved = ProjectStore.read_data(self.store.project_path)
+            if manifest_schema_version(saved) > SCHEMA_VERSION:
+                return
+            rebase_managed_assets(saved, self.store.project_path.parent)
+            snapshots.append(saved)
+        masks = referenced_mask_paths(snapshots)
+        root = masks_dir.resolve()
+        if all(Path(path).is_relative_to(root) and Path(path).is_file() for path in masks):
+            delete_orphan_masks(masks_dir, masks)
         media_dir = self.store.project_path.parent / MEDIA_DIR_NAME
         if media_dir.is_dir():
             # MPG working copies no document, undo step, or saved file still
@@ -3617,9 +3782,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         # Save BEFORE touching threads, while the heap is known-good — if a worker
         # later has to be force-terminated mid-allocation, the project is already
         # safely on disk. Never close silently after a failed dirty save.
-        if self.dirty or (updater is not None and updater.install_pending
-                          and self._has_case_content(self.project)
-                          and not self.store.project_path.is_file()):
+        self._finish_pending_autosave(wait=True)
+        if not getattr(self.store, "is_read_only", False) and (
+            self.dirty or (updater is not None and updater.install_pending
+                           and self._has_case_content(self.project)
+                           and not self.store.project_path.is_file())
+        ):
             blocked_path = getattr(self, "_autosave_blocked_path", None)
             if blocked_path is not None and self.store.project_path == blocked_path:
                 QMessageBox.warning(
@@ -3641,13 +3809,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             event.ignore()
             return
         self._closing = True
-        startup_cancel = getattr(self, "_startup_media_cancel", None)
-        if startup_cancel is not None:
-            startup_cancel.set()
+        self._autosave_writer.shutdown()
+        self._cancel_restored_media_check()
         self._cancel_scrub_preview()
         self.audio_preview.stop()
         for timer_attr in ("autosave_timer", "_sam_heartbeat_timer",
-                           "_startup_sam_timer", "_startup_tutorial_timer", "_startup_media_timer"):
+                           "_startup_sam_timer", "_startup_tutorial_timer"):
             timer = getattr(self, timer_attr, None)
             if timer is not None:
                 timer.stop()

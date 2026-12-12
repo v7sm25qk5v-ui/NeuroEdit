@@ -519,28 +519,37 @@ def test_sheet_choices_apply_without_an_undo_step(ready, monkeypatch):
     _finish(ready)
 
 
-def test_guided_review_returns_to_the_sheet_with_choices_kept(ready, monkeypatch):
+@pytest.mark.parametrize("complete", [True, False])
+def test_guided_review_returns_to_the_sheet_with_choices_kept(ready, monkeypatch, complete):
+    ready.show()
     ready.project.phi_review_confirmed = False
-    run = _Run(monkeypatch)
     sheets = []
+    destination = ready.out_dir / "Other folder"
+    destination.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(destination))
 
     def exec_sheet(self):
         sheets.append(self)
         if len(sheets) == 1:
             self.preset_buttons["4k"].setChecked(True)
+            self._choose_folder()
+            self.name_edit.setText("Revised edit")
+            self._toggle_more()
+            self.audio_bitrate_combo.setCurrentIndex(self.audio_bitrate_combo.findData(256))
+            self.fps_combo.setCurrentIndex(self.fps_combo.findData(25))
             self.guided_btn.click()
-            return QDialog.DialogCode.Rejected
-        self.accept()
-        return QDialog.DialogCode.Accepted
-
-    def guided_review():
-        ready.project.phi_review_confirmed = True
+        return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(ExportDialog, "exec", exec_sheet)
-    monkeypatch.setattr(ready, "_start_phi_review", guided_review)
     ready._export_project()
-    run.wait_started()
-    assert len(sheets) == 2
-    assert sheets[1].selected_preset().key == "4k"  # remembered across the review
-    run.release.set()
-    _finish(ready)
+    panel = ready._phi_review_panel
+    assert panel.isVisible() and not panel.isWindow()
+    (panel.mark_btn if complete else panel.pause_btn).click()
+    _pump(lambda: len(sheets) == 2)
+    assert sheets[1].selected_preset().key == "4k"
+    assert sheets[1].output_path() == destination / "Revised edit.mp4"
+    assert sheets[1].audio_bitrate_combo.currentData() == 256
+    assert sheets[1].fps_combo.currentData() == 25
+    assert not sheets[1].more_widget.isHidden()
+    assert sheets[1].phi_check.isChecked() is complete
+    assert ready.project.export_preferences == {}
