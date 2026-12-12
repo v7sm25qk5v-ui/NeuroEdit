@@ -275,3 +275,35 @@ def test_stopped_signal_before_error_signal_rejects_failed_capture(recording, mo
     assert "Encoder failed" in recording.status.text()
     recording._recording_failed(QMediaRecorder.Error.FormatError, "Encoder failed")
     assert not recording.project.audio_tracks
+
+
+@pytest.mark.parametrize("decision", ["granted", "denied", "switched", "hidden"])
+def test_mac_permission_decision_never_records_a_different_case(app, tmp_path, monkeypatch, decision):
+    from PySide6.QtCore import Qt
+
+    panel = AudioPanel(ProjectState(), tmp_path)
+    panel.show()
+    requests, recordings = [], []
+    status = Qt.PermissionStatus.Undetermined
+    controller = SimpleNamespace(
+        checkPermission=lambda _: status,
+        requestPermission=lambda permission, context, callback: requests.append(callback),
+    )
+    monkeypatch.setattr(audio_panel, "QCoreApplication", SimpleNamespace(instance=lambda: controller))
+    monkeypatch.setattr(audio_panel, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(panel, "_start_recording", lambda: recordings.append(True))
+    panel.record_btn.click()
+    assert len(requests) == 1 and not recordings and not panel.record_btn.isEnabled()
+    if decision == "switched":
+        panel.project = ProjectState()
+    if decision == "hidden":
+        panel.hide()
+    status = Qt.PermissionStatus.Denied if decision == "denied" else Qt.PermissionStatus.Granted
+    requests[0]()
+    assert panel.record_btn.isEnabled()
+    assert len(recordings) == (1 if decision == "granted" else 0)
+    if decision == "denied":
+        assert "System Settings" in panel.status.text()
+        panel.record_btn.click()
+        assert len(requests) == 1 and not recordings
+    panel.close()

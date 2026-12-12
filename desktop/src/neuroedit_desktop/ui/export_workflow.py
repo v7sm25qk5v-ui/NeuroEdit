@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSettings, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QSettings, QThread, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -36,6 +36,7 @@ from neuroedit_desktop.ui.editor_panels import (
     project_preflight_warnings,
 )
 from neuroedit_desktop.ui.export_worker import ExportWorker
+from neuroedit_desktop.ui.export_review import ExportReviewDialog
 from neuroedit_desktop.ui.main_window_utils import format_time
 
 if TYPE_CHECKING:
@@ -50,10 +51,11 @@ EXPORT_TOAST_MS = 10_000
 
 
 class ExportToast(QWidget):
-    """Non-modal "Exported ‘name’ · Show in Finder" note that lives in the status
+    """Non-modal export actions that live in the status
     bar for a few seconds. Never takes focus, never blocks editing."""
 
     show_requested = Signal()
+    review_requested = Signal()
     dismissed = Signal()
 
     def __init__(self, file_name: str, notes: list[str] | None = None) -> None:
@@ -63,8 +65,12 @@ class ExportToast(QWidget):
         if notes:
             text += f" · {len(notes)} note{'s' if len(notes) != 1 else ''} in the export report"
         self.label = QLabel(text)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         if notes:
             self.label.setToolTip("\n".join(notes))
+        self.review_button = QPushButton("Review video")
+        self.review_button.setProperty("variant", "cyan")
+        self.review_button.clicked.connect(self.review_requested)
         self.show_button = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in folder")
         self.show_button.setFlat(True)
         self.show_button.clicked.connect(self.show_requested)
@@ -77,6 +83,7 @@ class ExportToast(QWidget):
         row.setContentsMargins(6, 0, 0, 0)
         row.setSpacing(4)
         row.addWidget(self.label)
+        row.addWidget(self.review_button)
         row.addWidget(self.show_button)
         row.addWidget(self.close_button)
         self._timer = QTimer(self)
@@ -131,7 +138,21 @@ class ExportWorkflowMixin:
         show_sheet()
 
     def _show_export_history(self) -> None:
-        ExportHistoryDialog(self._reveal_path, self).exec()
+        history = ExportHistoryDialog(self._reveal_path, self)
+        history.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        history.review_requested.connect(lambda path: self._review_export(path, history))
+        history.open()
+
+    def _review_export(self, path: Path, parent: QWidget) -> None:
+        if not path.is_file() or path.suffix.lower() != ".mp4":
+            QMessageBox.information(parent, "Review export", "The exported MP4 is no longer available here.")
+            return
+        if self.audio_panel.recording_pending:
+            QMessageBox.information(parent, "Review export", "Finish recording narration before playing an export.")
+            return
+        if self._timeline_playing or self.player.isPlaying():
+            self._toggle_play()
+        ExportReviewDialog(path, parent).open()
 
     def _export_captions(self) -> None:
         from neuroedit_desktop.captions import build_caption_cues, cues_to_srt, cues_to_vtt
@@ -403,6 +424,7 @@ class ExportWorkflowMixin:
     def _show_export_toast(self, output_path: Path, notes: list[str]) -> None:
         self._dismiss_export_toast()
         toast = ExportToast(output_path.name, notes)
+        toast.review_requested.connect(lambda: self._review_export(output_path, self))
         toast.show_requested.connect(lambda: self._reveal_path(output_path))
         toast.dismissed.connect(self._dismiss_export_toast)
         self.statusBar().addPermanentWidget(toast)

@@ -3,12 +3,13 @@ from __future__ import annotations
 import math
 import re
 import subprocess
+import sys
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QMicrophonePermission, Qt, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import (
     QAudioInput,
     QMediaCaptureSession,
@@ -74,6 +75,8 @@ class AudioPanel(QWidget):
         title = QLabel("Voice Recorder")
         title.setProperty("role", "title")
         self.status = QLabel("Ready")
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setProperty("role", "muted")
         self.timer_label = QLabel("0:00.0")
         self.timer_label.setStyleSheet(f"font-size: 24px; font-weight: 800; color: {TEXT_PRIMARY};")
@@ -86,7 +89,7 @@ class AudioPanel(QWidget):
         self.stop_btn.setEnabled(False)
         self.import_btn = QPushButton("Import Audio")
         self.import_btn.setProperty("variant", "cyan")
-        self.record_btn.clicked.connect(self._start_recording)
+        self.record_btn.clicked.connect(self._request_recording)
         self.stop_btn.clicked.connect(self._stop_recording)
         self.import_btn.clicked.connect(self._import_audio)
 
@@ -370,6 +373,30 @@ class AudioPanel(QWidget):
             self.volume_slider.setValue(int(max(0.0, min(1.0, track.volume)) * 100))
         self._refreshing = False
         self.refresh_transcript()
+
+    def _request_recording(self) -> None:
+        if sys.platform != "darwin":
+            self._start_recording()
+            return
+        app = QCoreApplication.instance()
+        permission = QMicrophonePermission()
+        project = self.project
+
+        def decided(*_args):
+            self.record_btn.setEnabled(True)
+            if self.project is not project or not self.isVisible() or not self.record_btn.isEnabled():
+                self.status.setText("Ready")
+            elif app.checkPermission(permission) == Qt.PermissionStatus.Granted:
+                self._start_recording()
+            else:
+                self.status.setText("Allow microphone access in System Settings → Privacy & Security → Microphone.")
+
+        if app.checkPermission(permission) == Qt.PermissionStatus.Undetermined:
+            self.record_btn.setEnabled(False)
+            self.status.setText("Waiting for microphone access…")
+            app.requestPermission(permission, self, decided)
+        else:
+            decided()
 
     def _start_recording(self) -> None:
         default_input = QMediaDevices.defaultAudioInput()

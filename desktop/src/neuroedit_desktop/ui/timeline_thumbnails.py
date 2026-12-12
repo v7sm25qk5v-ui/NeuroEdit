@@ -10,6 +10,8 @@ from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
+from neuroedit_desktop.video_probe import FrameReader, VideoProbe
+
 ThumbnailKey = tuple[str, int]
 _CACHE_SIZE = 192
 _CACHE_SECONDS = 45
@@ -34,36 +36,15 @@ def _decode_thumbnails(path: str, times_ms: list[int], stop: Event) -> dict[int,
             cv2.CAP_PROP_READ_TIMEOUT_MSEC, 800,
         ]):
             return {}
-        # Nearby tiles on a long GOP can share the frames already decoded by
-        # the last seek. Grabbing forward avoids reconstructing the entire GOP
-        # again for each thumbnail and skips conversion of intermediate frames.
-        previous_ms = -1.0
+        probe = VideoProbe.from_capture(cap)
+        if probe is None:
+            return {}
+        reader = FrameReader(probe)
         for ms in sorted(times_ms):
             if stop.is_set():
                 break
-            grabbed = False
-            if 0 <= previous_ms <= ms and ms - previous_ms <= 1000:
-                for _ in range(60):
-                    if previous_ms >= ms:
-                        break
-                    if stop.is_set() or not cap.grab():
-                        break
-                    current_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                    if not current_ms > previous_ms:
-                        break
-                    previous_ms = current_ms
-                grabbed = previous_ms >= ms
-            if stop.is_set():
-                break
-            if grabbed:
-                ok, frame = cap.retrieve()
-            else:
-                previous_ms = -1.0
-                if not cap.set(cv2.CAP_PROP_POS_MSEC, ms):
-                    continue
-                ok, frame = cap.read()
-            if ok and frame is not None:
-                previous_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+            frame = reader.read(cap, ms / 1000, cancelled=stop.is_set)
+            if frame is not None:
                 height, width = frame.shape[:2]
                 scale = min(1.0, 96 / width, 54 / height)
                 frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))),

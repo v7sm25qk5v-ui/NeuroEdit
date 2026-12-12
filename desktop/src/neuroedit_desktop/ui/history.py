@@ -22,6 +22,7 @@ class HistoryMixin:
         "active_panel",
         "active_tool",
         "current_time",
+        "playback_rate",
         "scroll_left",
         "selected_annotation_id",
         "zoom",

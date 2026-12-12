@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal, TypeVar, cast
+from typing import Callable, Literal, TypeVar
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -24,7 +24,7 @@ from neuroedit_desktop.export_plan import estimate_output_bytes, video_bitrate_b
 from neuroedit_desktop.models import Annotation, AudioTrack, ProjectState, Slide, VideoClip
 from neuroedit_desktop.project_copy import CHUNK_BYTES, SPACE_MARGIN_BYTES, format_bytes, is_dataless
 from neuroedit_desktop.stills import read_upright_image
-from neuroedit_desktop.video_probe import VideoProbe, probe_video
+from neuroedit_desktop.video_probe import FrameReader, VideoProbe, probe_video
 
 
 ProgressCallback = Callable[[int, str], None]
@@ -345,7 +345,7 @@ class ProjectExporter:
         self.progress = progress or (lambda _pct, _msg: None)
         self.cancelled = cancelled or (lambda: False)
         self._captures: dict[str, object] = {}
-        self._video_states: dict[str, dict[str, object]] = {}
+        self._video_states: dict[str, FrameReader] = {}
         self._image_cache: dict[str, np.ndarray] = {}
         self._qt_image_cache: dict[str, QImage] = {}
         self._audio_probe_cache: dict[str, bool] = {}
@@ -407,6 +407,7 @@ class ProjectExporter:
             if duration <= 0:
                 raise RuntimeError("The project has no timeline content to export.")
             self._timeline_total = duration
+            self.project.prepare_playback()
 
             ffmpeg = self._find_ffmpeg()
             self._report(0, "Checking the export…", force=True)
@@ -459,6 +460,7 @@ class ProjectExporter:
                 raise
             raise friendly from exc
         finally:
+            self.project.invalidate_playback()
             self._release_captures()
             self._image_cache.clear()
             self._qt_image_cache.clear()
@@ -685,7 +687,7 @@ class ProjectExporter:
             if end - start < 0.001:
                 continue
             mid = (start + end) / 2
-            clip = self._clip_at_time(mid)
+            clip = self.project.clip_at_time(mid)
             if self._segment_needs_render(start, end, clip):
                 segments.append(TimelineSegment(start, end, "render", clip))
             else:
@@ -1132,7 +1134,7 @@ class ProjectExporter:
                 include_fade=False,
             )
 
-        clip = self._clip_at_time(time_s)
+        clip = self.project.clip_at_time(time_s)
         source_rect = None
         source_size = None
         redaction_time_s = None
@@ -1146,12 +1148,11 @@ class ProjectExporter:
             source_size = (clip_frame.shape[1], clip_frame.shape[0])
             source_rect = self._fitted_source_rect(*source_size)
             frame = self._fit_frame(clip_frame)
-            if clip.effective_speed != 1.0:
-                source_time = self._video_states[clip.path]["last_source_time"]
-                if (isinstance(source_time, (float, int)) and math.isfinite(source_time)
-                        and clip.trim_start <= source_time < clip.trim_end):
-                    # A slow clip can repeat a protected source frame just
-                    # before its nominal redaction start on the output clock.
+            if clip.media_type == "video":
+                source_time = self._video_states[clip.path].source_s
+                if clip.trim_start <= source_time < clip.trim_end:
+                    # Protect repeated source frames even when the output
+                    # clock falls outside the nominal redaction interval.
                     redaction_time_s = clip.timeline_time_at(source_time)
 
         return self._paint_qt(
@@ -1199,77 +1200,17 @@ class ProjectExporter:
             if probe is None:
                 cap.release()
                 return None
-            self._video_states[clip.path] = {
-                "last_time_s": None,
-                "last_frame": None,
-                "last_source_time": None,
-                "cfr": True,
-                "probe": probe,
-                "last_index": None,
-                "next_index": None,
-            }
+            self._video_states[clip.path] = FrameReader(probe)
         self._captures[clip.path] = cap
-
-        state = self._video_states[clip.path]
-        local_s = max(0.0, clip.source_time_at(max(time_s, clip.start_time)))
-        if state["last_time_s"] == local_s and state["last_frame"] is not None:
-            return state["last_frame"]  # type: ignore[return-value]
-        # OpenCV's timestamp seek lands on frame index round(t * average_fps) for
-        # constant-frame-rate files, so those are read forward instead of
-        # re-seeking (a keyframe seek plus decode-forward) for every frame. The
-        # shortcut is trusted only while the decoder proves it: every frame it
-        # yields must carry the timestamp index / fps. The first frame that does
-        # not (a variable-frame-rate file) switches this file to seek-per-frame
-        # for good, and that frame is fetched again the old way.
-        probe = cast(VideoProbe, state["probe"])
-        fps = probe.fps
-        index = int(local_s * fps + 0.5) if state["cfr"] else None
-        seek_s = local_s
-        if index is not None and index >= probe.frame_count and probe.covers(local_s):
-            # A high export frame rate or slow-motion clip needs to repeat
-            # the final valid source frame until its display interval ends.
-            index = probe.frame_count - 1
-            seek_s = index / fps
-        if index is not None and state["last_index"] == index and state["last_frame"] is not None:
-            state["last_time_s"] = local_s
-            return state["last_frame"]  # type: ignore[return-value]
-        ahead = None if index is None or state["next_index"] is None else index - state["next_index"]  # type: ignore[operator]
-        max_grabs = 2
-        if ahead is not None and clip.effective_speed > 1.0:
-            # A fast clip can advance several source frames per output frame.
-            # Skip that short step without seeking back to a GOP start.
-            max_grabs = max(2, min(12, math.ceil(fps * clip.effective_speed / self.settings.fps)))
-        read_forward = ahead is not None and 0 <= ahead <= max_grabs
-        if read_forward:
-            for _ in range(ahead):  # type: ignore[arg-type]
-                if not cap.grab():
-                    return None
-        else:
-            # Frame indices derived from an average FPS select the wrong source frame
-            # for VFR recordings. Seek by the media timestamp for every rendered frame.
-            if not cap.set(cv2.CAP_PROP_POS_MSEC, seek_s * 1000.0):
-                return None
-        ok, frame_bgr = cap.read()
-        source_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if ok else None
-        if source_ms is not None and index is not None and abs(source_ms - index * 1000.0 / fps) > 1.0:
-            state["cfr"] = False
-            index = None
-            if read_forward:
-                if not cap.set(cv2.CAP_PROP_POS_MSEC, local_s * 1000.0):
-                    return None
-                ok, frame_bgr = cap.read()
-                source_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if ok else None
-        if not ok or frame_bgr is None:
-            state["next_index"] = None
-            state["last_index"] = None
+        source_time = clip.source_time_at(max(time_s, clip.start_time))
+        frame = self._video_states[clip.path].read(
+            cap, source_time, stop_s=clip.trim_end, cancelled=self.cancelled,
+        )
+        if frame is None:
+            if self.cancelled():
+                raise ExportCancelled()
             return None
-        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        state["last_time_s"] = local_s
-        state["last_frame"] = rgb
-        state["last_source_time"] = source_ms / 1000.0 if source_ms is not None else None
-        state["last_index"] = index
-        state["next_index"] = None if index is None else index + 1
-        return rgb
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
     def _remember_image(
         self, cache: dict[str, ImageBuffer], path: str, image: ImageBuffer
@@ -1572,16 +1513,10 @@ class ProjectExporter:
         painter.restore()
 
     def _paint_fade(self, painter: QPainter, time_s: float, w: int, h: int) -> None:
-        clip = self._clip_at_time(time_s)
+        clip = self.project.clip_at_time(time_s)
         if clip is None:
             return
-        start = clip.start_time
-        end = clip.start_time + clip.display_duration
-        alpha = 0.0
-        if clip.fade_in > 0 and time_s < start + clip.fade_in:
-            alpha = max(alpha, 1.0 - (time_s - start) / clip.fade_in)
-        if clip.fade_out > 0 and time_s > end - clip.fade_out:
-            alpha = max(alpha, 1.0 - (end - time_s) / clip.fade_out)
+        alpha = clip.fade_opacity_at(time_s)
         if alpha <= 0:
             return
         color = QColor(clip.fade_color or "#000000")
@@ -1589,12 +1524,6 @@ class ProjectExporter:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(color))
         painter.drawRect(QRectF(0, 0, w, h))
-
-    def _clip_at_time(self, time_s: float) -> VideoClip | None:
-        for clip in self.project.clips:
-            if clip.start_time <= time_s < clip.start_time + clip.display_duration:
-                return clip
-        return None
 
     def _slide_at_time(self, time_s: float) -> Slide | None:
         for slide in reversed(self.project.slides):

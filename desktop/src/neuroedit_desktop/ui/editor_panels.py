@@ -308,9 +308,8 @@ class TimelineCanvas(QWidget):
         self._clip_scroll_timer.timeout.connect(self._autoscroll_clip_drag)
         self._annotation_lanes_key: tuple | None = None
         self._annotation_lanes_value: dict[str, int] = {}
-        # (clip id, ProjectState.timeline_positions() at press) while a trim
-        # handle is being dragged.
-        self._trim_drag_origin: tuple[str, list] | None = None
+        # Restore these positions before snapping and rippling from the press.
+        self._trim_drag_origin: tuple[VideoClip, list] | None = None
         # True while the button is held after pressing empty space: moves seek.
         self._scrubbing = False
         self._scrub_x: float | None = None
@@ -346,7 +345,10 @@ class TimelineCanvas(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Timeline")
-        self.setAccessibleDescription("Up and Down select items. Enter opens the selected item.")
+        self.setAccessibleDescription(
+            "Up and Down select items. Enter opens the selected item. "
+            "Left and right brackets trim the start and end to the playhead."
+        )
         self.refresh_geometry()
 
     def _set_selection(self, value: tuple[str, str] | None) -> None:
@@ -403,6 +405,7 @@ class TimelineCanvas(QWidget):
             self._stop_scrub()
             self._drag = None
             self._drag_start_state = None
+            self._trim_drag_origin = None
             self._slide_drag_origin = None
             self._clear_clip_move()
         self.project = project
@@ -1089,6 +1092,8 @@ class TimelineCanvas(QWidget):
             return super().mousePressEvent(event)
 
         # A release can be lost (focus change mid-drag); do not lose its edit.
+        self._drag = None
+        self._trim_drag_origin = None
         self._report_drag_edit()
         self._stop_scrub()
         self._slide_drag_origin = None
@@ -1110,7 +1115,8 @@ class TimelineCanvas(QWidget):
             if kind == "clip":
                 self._clip_press_position = QPointF(pos)
             if kind in ("clip-trim-start", "clip-trim-end"):
-                self._trim_drag_origin = (item_id, self.project.timeline_positions())
+                clip = next(c for c in self.project.clips if c.id == item_id)
+                self._trim_drag_origin = (clip, self.project.timeline_positions())
             pressed_slide = self._slide_by_id(item_id) if kind == "slide" else None
             if pressed_slide is not None and slide_is_inserted(pressed_slide):
                 self._slide_drag_origin = (
@@ -1172,18 +1178,15 @@ class TimelineCanvas(QWidget):
             self.update()
             self._update_trash_arm(self._clip_pointer_global)
             return
-        elif kind in ("clip-trim-start", "clip-trim-end"):
-            clip = next((c for c in self.project.clips if c.id == item_id), None)
-            if clip is not None:
-                # Rewind before snapping so snap targets are the press-time
-                # positions, not wherever the previous move left them.
-                self._rewind_trim_drag(clip)
-                if snap:
-                    time_at = self._snap_time(time_at, base_kind, item_id)
-                if kind == "clip-trim-start":
-                    self._apply_trim_start(clip, time_at)
-                else:
-                    self._apply_trim_end(clip, time_at)
+        elif self._trim_drag_origin is not None:
+            clip, positions = self._trim_drag_origin
+            self.project.restore_timeline_positions(positions)
+            if snap:
+                time_at = self._snap_time(time_at, base_kind, item_id)
+            if kind == "clip-trim-start":
+                self._apply_trim_start(clip, time_at)
+            else:
+                self._apply_trim_end(clip, time_at)
         elif kind == "audio":
             new_start = max(0.0, time_at - offset)
             for track in self.project.audio_tracks:
@@ -1225,8 +1228,8 @@ class TimelineCanvas(QWidget):
                     slide.start_time = new_start
                     break
 
-        if kind.startswith("clip"):
-            self.project.arrange_clips_without_overlap()
+        # Trim already rippled the other tracks. Compacting just the clips
+        # here would close unrelated gaps and separate redactions from footage.
         self.project.duration = project_end_time(self.project)
         self.edit_preview_changed.emit()
         self.refresh_geometry()
@@ -1337,10 +1340,17 @@ class TimelineCanvas(QWidget):
             self.update()
             self._report_drag_edit()
         self._clear_clip_move()
+        if trim_origin is not None:
+            self.edit_preview_changed.emit()
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if self._drag is None and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if event.key() in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+                if not event.isAutoRepeat():
+                    self._trim_at_playhead(event.key() == Qt.Key.Key_BracketLeft)
+                event.accept()
+                return
             if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
                 self._select_adjacent(1 if event.key() == Qt.Key.Key_Down else -1)
                 event.accept()
@@ -1349,15 +1359,17 @@ class TimelineCanvas(QWidget):
                 self.item_activated.emit(*self.selected_item)
                 event.accept()
                 return
-        if (
-            event.key() == Qt.Key.Key_Escape
-            and self._slide_drag_origin is not None
-            and self._drag is not None
-            and self._drag[0] == "slide"
-        ):
-            # Cancel: the slide and everything it pushed go back.
-            self._restore_slide_drag(self._slide_drag_origin)
-            self._slide_drag_origin = None
+        if event.key() == Qt.Key.Key_Escape and self._drag is not None:
+            if self._trim_drag_origin is not None:
+                self.project.restore_timeline_positions(self._trim_drag_origin[1])
+                self._trim_drag_origin = None
+            elif self._slide_drag_origin is not None:
+                self._restore_slide_drag(self._slide_drag_origin)
+                self._slide_drag_origin = None
+            elif self._drag[0] == "clip":
+                self._clear_clip_move()
+            else:
+                return super().keyPressEvent(event)
             self._drag = None
             self._drag_start_state = None
             self._snap_indicator_time = None
@@ -1368,17 +1380,6 @@ class TimelineCanvas(QWidget):
             self.project.duration = project_end_time(self.project)
             self.edit_preview_changed.emit()
             self.refresh_geometry()
-            self.update()
-            event.accept()
-            return
-        if event.key() == Qt.Key.Key_Escape and self._drag is not None and self._drag[0] == "clip":
-            self._drag = None
-            self._clear_clip_move()
-            self._snap_indicator_time = None
-            self._over_trash = False
-            if self.trash_target is not None:
-                self.trash_target.set_armed(False)
-            self.unsetCursor()
             self.update()
             event.accept()
             return
@@ -1394,6 +1395,8 @@ class TimelineCanvas(QWidget):
         super().keyPressEvent(event)
 
     def _delete_selected_item(self) -> None:
+        if self._trim_drag_origin is not None:
+            return  # A live trim owns the clip and downstream positions until release.
         if self._drag is not None and self._drag[0] == "clip":
             self._drag = None
             self._clear_clip_move()
@@ -1447,6 +1450,7 @@ class TimelineCanvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return super().mouseDoubleClickEvent(event)
         self._drag = None  # cancel drag started by the preceding mousePressEvent
+        self._trim_drag_origin = None
         pos = event.position()
         if pos.x() < self.LABEL_W:
             return
@@ -1496,6 +1500,7 @@ class TimelineCanvas(QWidget):
             item_id = hit[1]
             menu = QMenu(self)
             rename_action = None
+            trim_actions = {}
             speed_actions = {}
             clip = None
             if base_kind == "clip":
@@ -1503,6 +1508,10 @@ class TimelineCanvas(QWidget):
                 if clip is None:
                     return
                 rename_action = menu.addAction("Rename Clip…")
+                for start, label in ((True, "Trim Start to Playhead\t["), (False, "Trim End to Playhead\t]")):
+                    action = menu.addAction(label)
+                    action.setEnabled(self._trim_target(start) is clip)
+                    trim_actions[action] = start
                 if clip.media_type == "video":
                     speed_menu = menu.addMenu("Clip Speed")
                     for speed in CLIP_SPEEDS:
@@ -1525,6 +1534,8 @@ class TimelineCanvas(QWidget):
             chosen = menu.exec(event.globalPos())
             if rename_action is not None and chosen == rename_action:
                 self._rename_clip(clip)
+            elif chosen in trim_actions:
+                self._trim_at_playhead(trim_actions[chosen], clip)
             elif chosen in speed_actions and self.project.set_clip_speed(clip, speed_actions[chosen]):
                 self.project.duration = project_end_time(self.project)
                 self.refresh_geometry()
@@ -1602,9 +1613,12 @@ class TimelineCanvas(QWidget):
             targets.append(slide.start_time)
             targets.append(slide.start_time + max(0.25, slide.duration))
         targets.extend(marker.time for marker in self.project.markers)
-        candidates = [(target - edge, target) for target in targets for edge in (0.0, duration)
-                      if target - edge >= 0]
-        best, guide = min(candidates, key=lambda candidate: abs(candidate[0] - t))
+        if duration:
+            candidates = ((target - edge, target) for target in targets for edge in (0.0, duration)
+                          if target - edge >= 0)
+            best, guide = min(candidates, key=lambda candidate: abs(candidate[0] - t))
+        else:
+            best = guide = min(targets, key=lambda target: abs(target - t))
         if abs(best - t) <= threshold:
             # Either edge can snap; the guide marks the edge that engaged.
             self._snap_indicator_time = guide
@@ -1712,16 +1726,37 @@ class TimelineCanvas(QWidget):
         if self._slide_drag_origin is not None:
             self._restore_slide_drag(self._slide_drag_origin)
 
-    def _rewind_trim_drag(self, clip) -> None:
-        """Put the timeline back as it was at press, so every mouse move
-        applies one ripple from the drag origin. Rippling move-by-move made
-        the result depend on how many moves the drag took."""
-        origin = self._trim_drag_origin
-        if origin is not None and origin[0] == clip.id:
-            self.project.restore_timeline_positions(origin[1])
+    def _trim_target(self, start: bool) -> VideoClip | None:
+        if self._drag is not None or self._scrubbing:
+            return None
+        t = self.project.current_time
+        for clip in self.project.clips:
+            end = clip.start_time + clip.display_duration
+            if clip.start_time + 1e-9 < t < end - 1e-9:
+                remaining = end - t if start else t - clip.start_time
+                return clip if remaining >= MIN_SPLIT else None
+        return None
+
+    def _trim_at_playhead(self, start: bool, expected: VideoClip | None = None) -> None:
+        clip = self._trim_target(start)
+        if clip is None or (expected is not None and clip is not expected):
+            return
+        if start:
+            self._apply_trim_start(clip, self.project.current_time)
+            self.project.current_time = clip.start_time
+        else:
+            self._apply_trim_end(clip, self.project.current_time)
+        self.project.active_clip_id = clip.id
+        self._set_selection(("clip", clip.id))
+        self.project.duration = project_end_time(self.project)
+        self.refresh_geometry()
+        if self.scroll_area is not None:
+            x = self.LABEL_W + self.project.current_time * max(1.0, self.project.zoom)
+            self.scroll_area.ensureVisible(round(min(self.width(), x)), self.RULER_H + self.VIDEO_TRACK_H // 2)
+        self.update()
+        self.project_changed.emit()
 
     def _apply_trim_start(self, clip, time_at: float) -> None:
-        self._rewind_trim_drag(clip)
         old_duration = clip.display_duration
         min_duration = min(MIN_SPLIT, old_duration)
         timeline_start, trim_start = clip.start_time, clip.trim_start
@@ -1741,7 +1776,6 @@ class TimelineCanvas(QWidget):
         self.project.ripple_after(anchor, duration_delta, excluded_clip_id=clip.id)
 
     def _apply_trim_end(self, clip, time_at: float) -> None:
-        self._rewind_trim_drag(clip)
         old_duration = clip.display_duration
         old_end = clip.start_time + old_duration
         time_at = max(clip.start_time + min(MIN_SPLIT, old_duration), time_at)
@@ -1979,7 +2013,7 @@ class RichTimelineWidget(QWidget):
         self.canvas.scrub_cancelled.connect(self.scrub_cancelled)
         self.canvas.project_changed.connect(self.project_changed)
         self.canvas.view_changed.connect(self.view_changed)
-        self.canvas.edit_preview_changed.connect(self._refresh_edit_preview)
+        self.canvas.edit_preview_changed.connect(self._refresh_time_label)
         self.canvas.item_activated.connect(self.item_activated)
 
         self.scroll = TimelineScrollArea()
@@ -2087,16 +2121,16 @@ class RichTimelineWidget(QWidget):
                 self.canvas.update(math.floor(x) - 7, 0, 16, self.canvas.height())
 
     def _refresh_time_label(self) -> None:
-        label = f"{fmt_time(self.project.current_time)} / {fmt_time(self.project.duration)}"
+        if self.canvas._trim_drag_origin is not None:
+            clip, _ = self.canvas._trim_drag_origin
+            if self.canvas._drag[0] == "clip-trim-start":
+                label = f"Start {clip.trim_start:.3f} s"
+            else:
+                label = f"End {clip.trim_end:.3f} s"
+        else:
+            label = f"{fmt_time(self.project.current_time)} / {fmt_time(self.project.duration)}"
         if self.time_label.text() != label:
             self.time_label.setText(label)
-
-    def _refresh_edit_preview(self) -> None:
-        self.project.duration = project_end_time(self.project)
-        self.project.current_time = min(self.project.current_time, self.project.duration)
-        self.time_label.setText(
-            f"{fmt_time(self.project.current_time)} / {fmt_time(self.project.duration)}"
-        )
 
     def _update_height_limit(self) -> None:
         # Fit the actual tracks and the current transport bar. Excess window
@@ -2192,6 +2226,8 @@ class RichTimelineWidget(QWidget):
         self.refresh()
 
     def _cut_active_clip(self) -> None:
+        if self.canvas._trim_drag_origin is not None:
+            return
         # Find the clip the playhead is actually over (not just the active one).
         playhead = self.project.current_time
         target = next(

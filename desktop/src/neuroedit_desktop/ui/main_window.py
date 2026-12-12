@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QProgressDialog,
@@ -938,10 +939,19 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
         # Speed button
         self.speed_btn = QPushButton("1×")
-        self.speed_btn.setFixedSize(42, 28)
-        self.speed_btn.setToolTip("Cycle playback speed")
+        self.speed_btn.setFixedSize(60, 28)
+        self.speed_btn.setToolTip(
+            "Preview speed only. In the viewer or timeline use , to slow down, . to speed up and / for 1×."
+        )
         self.speed_btn.setProperty("role", "rateButton")
-        self.speed_btn.clicked.connect(self._cycle_speed)
+        speeds = QMenu(self.speed_btn)
+        speeds.addSection("Preview speed")
+        for speed in CLIP_SPEEDS:
+            action = speeds.addAction(f"{speed:g}×")
+            action.setCheckable(True)
+            action.setData(speed)
+        speeds.triggered.connect(lambda action: self._set_preview_speed(action.data()))
+        self.speed_btn.setMenu(speeds)
 
         # Timeline
         self.timeline = RichTimelineWidget(self.project)
@@ -958,6 +968,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.timeline.scrub_cancelled.connect(self._settle_cancelled_scrub)
         self.video_view.scrub_seek_failed.connect(self._on_scrub_seek_failed)
         self.timeline.project_changed.connect(self._mark_review_relevant_project_dirty)
+        self.timeline.canvas.edit_preview_changed.connect(self._invalidate_project_end_time)
         self.timeline.view_changed.connect(self._mark_timeline_view_dirty)
         self.timeline.item_activated.connect(self._timeline_item_activated)
         self.timeline.setMinimumHeight(160)
@@ -1095,22 +1106,21 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _install_editor_shortcuts(self) -> None:
         """Install transport keys only on the two editing canvases, so Space
         and arrow keys remain available inside text and numeric fields."""
-        self.editor_shortcuts: dict[str, list[QShortcut]] = {
-            "play_pause": [],
-            "previous_frame": [],
-            "next_frame": [],
-        }
+        self.editor_shortcuts: dict[str, list[QShortcut]] = {}
         bindings = (
             ("play_pause", "Space", lambda: self._toggle_play()),
             ("previous_frame", "Left", lambda: self._step_frame(-1)),
             ("next_frame", "Right", lambda: self._step_frame(1)),
+            ("slower", ",", lambda: self._step_preview_speed(-1)),
+            ("faster", ".", lambda: self._step_preview_speed(1)),
+            ("normal_speed", "/", lambda: self._set_preview_speed(1.0)),
         )
         for target in (self.video_view, self.timeline.canvas):
             for name, sequence, callback in bindings:
                 shortcut = QShortcut(QKeySequence(sequence), target)
                 shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
                 shortcut.activated.connect(callback)
-                self.editor_shortcuts[name].append(shortcut)
+                self.editor_shortcuts.setdefault(name, []).append(shortcut)
         self.tool_shortcuts: dict[str, QShortcut] = {}
         for tool, _label, sequence in TOOLS:
             shortcut = QShortcut(QKeySequence(sequence), self.video_view)
@@ -1193,7 +1203,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         )
         self.video_view.update_annotations()
         self.time_label.setText(format_time(self.project.current_time))
-        self.speed_btn.setText(f"{self.project.playback_rate:g}×")
+        self._refresh_preview_speed()
 
     # ── Helpers ───────────────────────────────────────────────────────────
 
@@ -1373,6 +1383,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _invalidate_project_end_time(self) -> None:
         self._project_end_time_cache = None
+        self.project.invalidate_playback()
 
     def _project_end_time(self) -> float:
         cached = self._project_end_time_cache
@@ -2797,14 +2808,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._seek_global(self.project.current_time)
 
     def _clip_at_time(self, time_s: float):
-        # Half-open interval to match the exporter, so preview and export agree
-        # on which clip owns a boundary frame.
-        for clip in self.project.clips:
-            start = clip.start_time
-            end = clip.start_time + clip.display_duration
-            if start <= time_s < end:
-                return clip
-        return None
+        return self.project.clip_at_time(time_s)
 
     def _slide_at_time(self, time_s: float):
         for slide in reversed(self.project.slides):
@@ -2894,18 +2898,28 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self._sync_player_to_timeline(play=True)
             self.play_button.setText("⏸")
 
-    def _cycle_speed(self) -> None:
+    def _refresh_preview_speed(self) -> None:
+        speed = self.project.playback_rate
+        self.speed_btn.setText(f"{speed:g}×")
+        self.speed_btn.setAccessibleName(f"Preview speed, {speed:g} times")
+        for action in self.speed_btn.menu().actions():
+            action.setChecked(action.data() == speed)
+
+    def _step_preview_speed(self, direction: int) -> None:
         current = self.project.playback_rate
-        speeds = CLIP_SPEEDS
-        try:
-            idx = speeds.index(current)
-        except ValueError:
-            idx = 2
-        self.project.playback_rate = speeds[(idx + 1) % len(speeds)]
+        speeds = CLIP_SPEEDS if direction > 0 else reversed(CLIP_SPEEDS)
+        for speed in speeds:
+            if (speed - current) * direction > 0:
+                self._set_preview_speed(speed)
+                break
+
+    def _set_preview_speed(self, speed: float) -> None:
+        self.project.playback_rate = speed
+        self._refresh_preview_speed()
         clip = self._clip_at_time(self.project.current_time)
         self.player.setPlaybackRate(self.project.playback_rate * (clip.effective_speed if clip else 1.0))
         self.audio_preview.sync(self.project, self._timeline_playing)
-        self._mark_dirty()
+        self._mark_project_metadata_dirty()
 
     def _step_frame(self, direction: int) -> None:
         current = self.project.current_time
@@ -3132,6 +3146,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         previous_time = self.project.current_time
         previous_clip = self.project.active_clip_id
         previous_duration = self.project.duration
+        self.project.prepare_playback()
         active = self._clip_at_time(previous_time)
         active_slide = self._slide_at_time(previous_time)
         on_image = active is not None and active.media_type == "image"
@@ -3450,42 +3465,31 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
     def _duration_changed(self, duration_ms: int) -> None:
         clip = self.project.active_clip
-        if not clip:
+        if not clip or clip.media_type != "video" or duration_ms <= 0 or self.store.is_read_only:
             return
-        duration_s = duration_ms / 1000
-        if duration_s > 0:
-            before = self._clip_media_signature(clip)
-            old_duration = clip.duration
-            clip.duration = duration_s
-            if clip.source_in_limit is not None:
-                clip.source_in_limit = min(clip.source_in_limit, duration_s)
-            if clip.source_out_limit is not None:
-                clip.source_out_limit = min(clip.source_out_limit, duration_s)
-            clip.trim_start = max(clip.effective_source_in_limit, clip.trim_start)
-            source_end = clip.effective_source_out_limit
-            if (
-                clip.trim_end <= 0
-                or (clip.source_out_limit is None and abs(clip.trim_end - old_duration) < 0.05)
-                or clip.trim_end > source_end
-            ):
-                clip.trim_end = source_end
-                self.project.arrange_clips_without_overlap()
-            self.project.duration = max(self.project.duration, clip.start_time + clip.display_duration)
-            # Qt re-emits durationChanged whenever a source loads (open, undo,
-            # clip boundaries). Only a corrected value is a project change, and
-            # it is saved without an undo step.
-            if self._clip_media_signature(clip) != before:
-                self._mark_dirty(history=False)
-
-    @staticmethod
-    def _clip_media_signature(clip: VideoClip) -> tuple:
-        return (
-            clip.duration,
-            clip.trim_start,
-            clip.trim_end,
-            clip.source_in_limit,
-            clip.source_out_limit,
+        # Qt reports the container length, including trailing audio. A decoded
+        # video probe is authoritative for cuts and must survive player reloads.
+        cached = self._media_stat_cache.get((clip.media_type, clip.path))
+        if cached and isinstance(self._media_problem_cache.get(cached[1]), VideoProbe):
+            return
+        if duration_ms == round(clip.duration * 1000):
+            return
+        old_span = clip.display_duration
+        untrimmed = clip.trim_end <= 0 or (
+            clip.source_out_limit is None and math.isclose(clip.trim_end, clip.duration, abs_tol=1e-6)
         )
+        clip.duration = duration_ms / 1000
+        if clip.source_in_limit is not None:
+            clip.source_in_limit = min(clip.source_in_limit, clip.duration)
+        if clip.source_out_limit is not None:
+            clip.source_out_limit = min(clip.source_out_limit, clip.duration)
+        clip.trim_start = max(clip.effective_source_in_limit, clip.trim_start)
+        end = clip.effective_source_out_limit
+        clip.trim_end = end if untrimmed else min(clip.trim_end, end)
+        delta = clip.display_duration - old_span
+        if delta:
+            self.project.ripple_after(clip.start_time + old_span, delta, excluded_clip_id=clip.id)
+        self._mark_dirty(history=False, review_relevant=bool(delta))
 
     # ── SAM / annotations ─────────────────────────────────────────────────
 

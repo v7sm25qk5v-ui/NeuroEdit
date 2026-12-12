@@ -450,7 +450,6 @@ class PhiReviewDialog(QDialog):
         total = len(self.stops)
         self.description.verticalScrollBar().setValue(0)
         self.mark_btn.setEnabled(total > 0)
-        self.mark_btn.setText("Mark reviewed" if self._index + 1 >= total else "Mark reviewed and next")
         self.skip_btn.setEnabled(total > 0)
         self.jump_btn.setEnabled(total > 0)
         if total == 0:
@@ -463,8 +462,11 @@ class PhiReviewDialog(QDialog):
             self._finish()
             return
         key, label, hint, _seek_time = self.stops[self._index]
-        reviewed = " ✓ reviewed" if key in self._reviewed else ""
-        self.progress_label.setText(f"Section {self._index + 1} of {total}{reviewed}")
+        remaining = total - len(self._reviewed)
+        state = "Reviewed" if key in self._reviewed else f"{remaining} left"
+        self.progress_label.setText(f"Section {self._index + 1} of {total} · {state}")
+        last = remaining == 0 or (remaining == 1 and key not in self._reviewed)
+        self.mark_btn.setText("Mark reviewed and finish" if last else "Mark reviewed and next")
         self.item_label.setText(label)
         self.hint_label.setText(hint)
         self.back_btn.setEnabled(self._index > 0)
@@ -490,7 +492,14 @@ class PhiReviewDialog(QDialog):
         if self._index < len(self.stops):
             self._reviewed.add(self.stops[self._index][0])
             self.progress_changed.emit()
-        self._go_next()
+        # Return to skipped sections without requiring a second trip through Export.
+        for offset in range(1, len(self.stops) + 1):
+            index = (self._index + offset) % len(self.stops)
+            if self.stops[index][0] not in self._reviewed:
+                self._index = index
+                self._show_stop()
+                return
+        self._finish()
 
     def _finish(self) -> None:
         # No extra pop-up here: the caller surfaces the outcome in the status
@@ -1068,6 +1077,8 @@ class ExportHistoryDialog(QDialog):
     """Answers "where did my export go?" — recent output files with one-click
     Reveal for the MP4 and its export report."""
 
+    review_requested = Signal(object)
+
     def __init__(self, reveal, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export History")
@@ -1080,6 +1091,9 @@ class ExportHistoryDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.itemDoubleClicked.connect(self._reveal_selected)
 
+        self.review_btn = QPushButton("Review video")
+        self.review_btn.setProperty("variant", "cyan")
+        self.review_btn.clicked.connect(self._review_selected)
         self.reveal_btn = QPushButton("Reveal File")
         self.reveal_btn.clicked.connect(self._reveal_selected)
         self.reveal_report_btn = QPushButton("Reveal Report")
@@ -1088,6 +1102,7 @@ class ExportHistoryDialog(QDialog):
         close_btn.clicked.connect(self.accept)
 
         buttons = QHBoxLayout()
+        buttons.addWidget(self.review_btn)
         buttons.addWidget(self.reveal_btn)
         buttons.addWidget(self.reveal_report_btn)
         buttons.addStretch(1)
@@ -1100,6 +1115,9 @@ class ExportHistoryDialog(QDialog):
         layout.addWidget(self.list_widget, 1)
         layout.addLayout(buttons)
         self._populate()
+        self.list_widget.currentRowChanged.connect(self._update_actions)
+        self.list_widget.setCurrentRow(0)
+        self._update_actions()
 
     def _populate(self) -> None:
         self.list_widget.clear()
@@ -1113,11 +1131,20 @@ class ExportHistoryDialog(QDialog):
             if missing:
                 item.setForeground(QColor(TEXT_MUTED))
             self.list_widget.addItem(item)
-        has_items = self.list_widget.count() > 0
-        self.reveal_btn.setEnabled(has_items)
-        self.reveal_report_btn.setEnabled(has_items)
-        if not has_items:
+        if not self.list_widget.count():
             self.list_widget.addItem("No exports yet — finished exports will appear here.")
+
+    def _update_actions(self) -> None:
+        entry = self._selected_entry() or {}
+        path = Path(str(entry.get("path", "")))
+        self.reveal_btn.setEnabled(path.is_file())
+        self.review_btn.setEnabled(self.reveal_btn.isEnabled() and path.suffix.lower() == ".mp4")
+        self.reveal_report_btn.setEnabled(Path(str(entry.get("report", ""))).is_file())
+
+    def _review_selected(self) -> None:
+        entry = self._selected_entry()
+        if entry:
+            self.review_requested.emit(Path(str(entry["path"])))
 
     def _selected_entry(self) -> dict | None:
         item = self.list_widget.currentItem()

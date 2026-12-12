@@ -8,6 +8,8 @@ from threading import Condition
 
 from PySide6.QtGui import QImage
 
+from neuroedit_desktop.video_probe import FrameReader, VideoProbe
+
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scrub-preview")
 
 
@@ -82,49 +84,28 @@ class ScrubDecoder:
 
         cap = cv2.VideoCapture()
         path = None
-        last_ms = -1.0
+        reader = None
         try:
             while (target := self._next_target()) is not None:
                 try:
                     if path != target.path:
                         cap.release()
-                        path, last_ms = target.path, -1.0
+                        path = target.path
                         cap.open(path, cv2.CAP_FFMPEG, [
                             cv2.CAP_PROP_N_THREADS, 2,
                             cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 800,
                             cv2.CAP_PROP_READ_TIMEOUT_MSEC, 800,
                         ])
-                    if not cap.isOpened():
+                        probe = VideoProbe.from_capture(cap)
+                        reader = FrameReader(probe) if probe else None
+                    if reader is None:
                         continue
-                    # Nearby forward seeks can reuse the decoder. A large or
-                    # backwards jump uses the file's keyframe index instead.
-                    if not 0 < target.source_ms - last_ms <= 400 or last_ms < 0:
-                        if not cap.set(cv2.CAP_PROP_POS_MSEC, target.source_ms):
-                            continue
-                    else:
-                        while last_ms < target.source_ms - 34:
-                            if self._stopped:
-                                return
-                            if not cap.grab():
-                                break
-                            next_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                            if next_ms <= last_ms:
-                                last_ms = -1.0
-                                break
-                            last_ms = next_ms
-                        if last_ms < 0:
-                            continue
-                        ok, frame = cap.retrieve()
-                        if not ok:
-                            continue
-                        self._publish(target, frame, last_ms, cv2)
-                        continue
-                    ok, frame = cap.read()
-                    if ok:
-                        last_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-                        self._publish(target, frame, last_ms, cv2)
+                    frame = reader.read(cap, target.source_ms / 1000, stop_s=target.trim_end,
+                                        cancelled=lambda: self._stopped)
+                    if frame is not None:
+                        self._publish(target, frame, reader.source_s * 1000, cv2)
                 except (cv2.error, OSError):
-                    last_ms = -1.0
+                    path = None
         finally:
             cap.release()
 

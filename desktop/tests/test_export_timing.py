@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -263,12 +264,12 @@ def test_export_does_not_copy_source_stream_metadata(qt_app, tmp_path, monkeypat
     project.add_clip(source, 1, 64, 64)
     exporter = _exporter(project, tmp_path, monkeypatch)
     monkeypatch.setattr(exporter, "_find_ffmpeg", lambda: ffmpeg)
-    if not with_audio:
-        monkeypatch.setattr(exporter, "_audio_sources", lambda _: [])
+    exporter.settings = replace(exporter.settings, mute_source_audio=not with_audio)
     exporter.export()
     result = subprocess.run([ffmpeg, "-hide_banner", "-i", str(exporter.settings.output_path)],
                             capture_output=True, text=True, timeout=15)
     assert "PRIVATE_PATIENT_NAME" not in result.stderr
+    assert ("Audio: aac" in result.stderr) == with_audio
 
 
 def test_concat_does_not_copy_source_stream_metadata(tmp_path, monkeypatch, ffmpeg):

@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +20,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from neuroedit_desktop import media_convert
@@ -286,8 +286,17 @@ def _wait_for_import(window):  # noqa: F811
         QApplication.processEvents()
         if getattr(window, "_import_thread", None) is None:
             return
-        QTest.qWait(10)
+        time.sleep(0.01)
     pytest.fail("Import did not finish")
+
+
+def _wait_for_conversion(editor):
+    # Yield to the Python worker instead of holding the GIL in QTest.qWait.
+    deadline = time.monotonic() + 30
+    while not any(_media_dir(editor).glob(".neuroedit-convert-*")):
+        QApplication.processEvents()
+        assert editor._import_thread is not None and time.monotonic() < deadline
+        time.sleep(0.005)
 
 
 def _media_dir(window) -> Path:  # noqa: F811
@@ -322,7 +331,7 @@ def test_cancelling_an_mpg_import_adds_nothing_and_keeps_no_copy(window, tmp_pat
     window._import_media_files([source])
     progress = window._import_progress
     assert progress.windowModality() == Qt.WindowModality.WindowModal
-    QTest.qWait(200)
+    _wait_for_conversion(window)
     progress.canceled.emit()
     _wait_for_import(window)
 
@@ -376,15 +385,10 @@ def test_the_same_file_twice_then_discarded_keeps_no_copy(window, tmp_path, monk
 def test_cancel_and_close_stop_a_conversion_at_once(window, tmp_path, monkeypatch):  # noqa: F811
     """A polite stop takes ffmpeg many seconds on HD footage; closing used to
     give up after five and force-quit, leaving ffmpeg writing a partial copy."""
-    import time
-
     source = _make_mpg(tmp_path / "hd.mpg", seconds=30.0, size="1280x720")
     monkeypatch.setattr(window, "_load_active_clip", lambda: None)
     window._import_media_files([source])
-    deadline = time.monotonic() + 30
-    while not any(_media_dir(window).glob(".neuroedit-convert-*")) and time.monotonic() < deadline:
-        QTest.qWait(20)
-    QTest.qWait(300)
+    _wait_for_conversion(window)
 
     started = time.monotonic()
     force_terminated = window._shutdown_threads()

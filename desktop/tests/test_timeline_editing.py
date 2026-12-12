@@ -876,6 +876,116 @@ def test_a_drag_reports_one_edit_only_if_something_moved() -> None:
     assert counts["edit"] == 1
 
 
+@pytest.mark.parametrize("handle, label", [(2, "Start"), (498, "End")])
+def test_trim_preview_rewinds_once_per_move_and_escape_restores_project(monkeypatch, handle, label):
+    project = _project(clips=[_clip("a", 0, 5), _clip("b", 5, 5)], current_time=9.9, active_clip_id="a",
+                       markers=[_marker(at=6)], annotations=[
+                           Annotation("mask", 3, 5, "redact", "", "#000")
+                       ])
+    timeline = RichTimelineWidget(project)
+    canvas = timeline.canvas
+    counts = _signal_counts(canvas)
+    before = project.to_dict()
+    restore = project.restore_timeline_positions
+    calls = []
+
+    def track(positions):
+        calls.append(positions)
+        restore(positions)
+
+    monkeypatch.setattr(project, "restore_timeline_positions", track)
+    y = canvas._track_y(0) + 20
+    _press(canvas, canvas.LABEL_W + handle, y)
+    for x in (200, 300):
+        _move(canvas, canvas.LABEL_W + x, y)
+    assert len(calls) == 2
+    assert timeline.time_label.text() == f"{label} 3.000 s"
+    assert project.markers[0].time < 6
+    _key(canvas, Qt.Key.Key_Escape)
+    _release(canvas, canvas.LABEL_W + 300, y)
+    assert counts["edit"] == 0
+    assert project.current_time == 9.9
+    assert "/" in timeline.time_label.text()
+    assert project.to_dict() == before
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight])
+def test_keyboard_trim_preserves_redaction_across_retimed_cut(key):
+    first = _clip("a", 0, 10)
+    first.speed = 2
+    mask = Annotation("mask", 3, 4, "redact", "", "#000")
+    project = _project(clips=[first, _clip("b", 5, 5)], annotations=[mask], current_time=2)
+    canvas = TimelineCanvas(project)
+    counts = _signal_counts(canvas)
+    _key(canvas, key)
+    if key == Qt.Key.Key_BracketLeft:
+        assert (first.trim_start, project.current_time, mask.frame_time) == (4, 0, 1)
+    else:
+        assert (first.trim_end, project.current_time, mask.frame_time) == (4, 2, 2)
+    cut = project.clips[1].start_time
+    assert cut == first.display_duration
+    assert mask.is_visible_at(cut) and mask.is_visible_at(cut + 2)
+    assert canvas.selected_item == ("clip", first.id)
+    _key(canvas, key)  # Now at a boundary.
+    assert counts["edit"] == 1
+
+
+def test_trimming_a_clip_preserves_gap_and_alignment_of_later_redaction():
+    mask = Annotation("mask", 10, 1, "redact", "", "#000")
+    project = _project(clips=[_clip("a", 0, 5), _clip("b", 10, 5)], annotations=[mask])
+    canvas = TimelineCanvas(project)
+    y = canvas._track_y(0) + 20
+    _press(canvas, canvas.LABEL_W + 498, y)
+    _move(canvas, canvas.LABEL_W + 300, y)
+    _release(canvas, canvas.LABEL_W + 300, y)
+    assert project.clips[1].start_time == mask.frame_time == 8
+
+
+def test_trim_drag_ignores_competing_split_or_delete():
+    project = _project(clips=[_clip()], current_time=1)
+    timeline = RichTimelineWidget(project)
+    canvas = timeline.canvas
+    _press(canvas, canvas.LABEL_W + 998, canvas.RULER_H + 20)
+    _move(canvas, canvas.LABEL_W + 400, canvas.RULER_H + 20)
+    timeline._cut_active_clip()
+    _key(canvas, Qt.Key.Key_Delete)
+    _key(canvas, Qt.Key.Key_Escape)
+    assert project.clips == [_clip()]
+
+
+def test_trim_start_keeps_new_playhead_in_view():
+    project = _project(clips=[_clip(duration=600)], current_time=550)
+    timeline = RichTimelineWidget(project)
+    timeline.resize(960, 320)
+    timeline.show()
+    QApplication.processEvents()
+    bar = timeline.scroll.horizontalScrollBar()
+    bar.setValue(55000)
+    assert bar.value() > 0
+    _key(timeline.canvas, Qt.Key.Key_BracketLeft)
+    assert bar.value() <= timeline.canvas.LABEL_W
+    timeline.close()
+
+
+def test_context_trim_only_available_for_clip_under_playhead(monkeypatch):
+    project = _project(clips=[_clip("a", 0, 5), _clip("b", 5, 5)], current_time=5.01)
+    canvas = TimelineCanvas(project)
+
+    class TrimMenu(editor_panels.QMenu):
+        def exec(self, _pos):
+            start, end = [a for a in self.actions() if a.text().startswith("Trim")]
+            assert not end.isEnabled()  # Would leave less than MIN_SPLIT.
+            assert start.isEnabled() == (canvas.selected_item == ("clip", "b"))
+            return start if start.isEnabled() else None
+
+    monkeypatch.setattr(editor_panels, "QMenu", TrimMenu)
+    for offset in (200, 700):
+        pos = QPoint(canvas.LABEL_W + offset, canvas.RULER_H + 20)
+        canvas.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pos, pos))
+    assert project.clips[0].trim_end == 5
+    assert project.clips[1].trim_start == pytest.approx(0.01)
+
+
 def _mixed_canvas() -> tuple[ProjectState, TimelineCanvas, dict[str, int]]:
     project = _project(
         clips=[_clip("first", 0, 5), _clip("second", 5, 5)],

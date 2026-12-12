@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -97,6 +100,16 @@ class VideoClip:
 
     def timeline_time_at(self, source_time: float) -> float:
         return self.start_time + (source_time - self.trim_start) / self.effective_speed
+
+    def fade_opacity_at(self, time_s: float) -> float:
+        """Opacity of the fade over this clip at an active timeline time."""
+        opacity = 0.0
+        if self.fade_in > 0:
+            opacity = max(opacity, 1.0 - (time_s - self.start_time) / self.fade_in)
+        if self.fade_out > 0:
+            end = self.start_time + self.display_duration
+            opacity = max(opacity, 1.0 - (end - time_s) / self.fade_out)
+        return opacity
 
     @property
     def effective_source_in_limit(self) -> float:
@@ -360,6 +373,35 @@ class ProjectState:
                 if clip.id == self.active_clip_id:
                     return clip
         return self.clips[0] if self.clips else None
+
+    # Never persist derived data in the project or undo snapshots. Check the
+    # order once per edit, but read live times so retiming cannot stale a cut.
+    _ordered_playback = None
+
+    def prepare_playback(self) -> None:
+        if self._ordered_playback is None:
+            self._ordered_playback = all(
+                left.start_time + left.display_duration <= right.start_time
+                for left, right in pairwise(self.clips)
+            )
+
+    def invalidate_playback(self) -> None:
+        self._ordered_playback = None
+
+    def clip_at_time(self, time_s: float) -> VideoClip | None:
+        """Half-open intervals give the incoming clip ownership of a cut."""
+        if self._ordered_playback:
+            i = bisect_right(self.clips, time_s, key=attrgetter("start_time")) - 1
+            if i >= 0:
+                clip = self.clips[i]
+                if time_s < clip.start_time + clip.display_duration:
+                    return clip
+            return None
+        # Overlapping or unordered projects keep first-listed precedence.
+        for clip in self.clips:
+            if clip.start_time <= time_s < clip.start_time + clip.display_duration:
+                return clip
+        return None
 
     def arrange_clips_without_overlap(
         self,

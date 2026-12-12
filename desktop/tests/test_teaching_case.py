@@ -7,7 +7,7 @@ import cv2
 
 from neuroedit_desktop.exporter import ProjectExporter, require_ffmpeg
 from neuroedit_desktop.models import Annotation
-from neuroedit_desktop.ui.dialogs import ExportDialog
+from neuroedit_desktop.ui.dialogs import ExportDialog, ExportHistoryDialog
 from neuroedit_desktop.ui.main_window import MainWindow
 from test_export_sheet import _pump
 from test_main_window_headless import _wait_for_import, app, window  # noqa: F401
@@ -70,6 +70,26 @@ def test_teaching_case(window, tmp_path, monkeypatch, writable_export_folder):  
         reopened._export_project()
         _pump(lambda: reopened._export_thread is None, timeout=20)
         assert not errors
+        reopened._export_toast.review_button.click()
+        from neuroedit_desktop.ui.export_review import ExportReviewDialog
+
+        review = reopened.findChild(ExportReviewDialog)
+        assert review.player.source().toLocalFile() == str(tmp_path / "Teaching.mp4")
+        _pump(lambda: review.player.videoSink().videoFrame().isValid())
+        assert review.player.hasVideo() and not review.player.isPlaying()
+        assert "No audio" in review.hint.text()
+        review.seek.setValue(500)
+        _pump(lambda: review.player.position() >= 490)
+        review.reject()
+        assert review.player.source().isEmpty()
+        assert reopened.project.phi_review_confirmed
+        reopened._show_export_history()
+        history = reopened.findChild(ExportHistoryDialog)
+        assert history.review_btn.isEnabled()
+        history.review_btn.click()
+        assert history.findChild(ExportReviewDialog).isVisible()
+        history.findChild(ExportReviewDialog).reject()
+        history.reject()
     finally:
         reopened.close()
         reopened.deleteLater()

@@ -57,6 +57,19 @@ def test_keyboard_select_seek_and_split(reviewed, app):  # noqa: F811
     assert first.trim_end == pytest.approx(0.1)
 
 
+@pytest.mark.parametrize("key", [Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight])
+def test_trim_to_playhead_is_one_undoable_review_edit(reviewed, key):  # noqa: F811
+    canvas = reviewed.timeline.canvas
+    reviewed.project.current_time = 4
+    QTest.keyClick(canvas, key)
+    assert _review_state(reviewed) == (False, False, False, False, 2, 0)
+    first, second = reviewed.project.clips
+    assert first.display_duration == second.start_time == (6 if key == Qt.Key.Key_BracketLeft else 4)
+    reviewed.undo()
+    assert reviewed.project.clips[1].start_time == 10
+    assert _review_state(reviewed) == (True, True, True, True, 1, 1)
+
+
 def test_fade_controls_share_the_timeline_menu(reviewed):  # noqa: F811
     timeline = reviewed.timeline
     menu = timeline.fades_btn.menu()

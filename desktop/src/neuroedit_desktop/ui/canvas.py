@@ -213,28 +213,22 @@ class AnnotationGraphicsItem(QGraphicsObject):
         if selected_redaction is not None:
             self._paint_selection(painter, selected_redaction, w, h)
 
+    def _fade_at(self, time_s: float) -> tuple[str, float] | None:
+        clip = self.project.clip_at_time(time_s)
+        if clip is None:
+            return None
+        opacity = clip.fade_opacity_at(time_s)
+        return (clip.fade_color or "#000000", opacity) if opacity > 0 else None
+
     def _paint_fade_overlay(self, painter: QPainter, w: float, h: float) -> None:
-        # Find the clip the playhead is currently inside. Apply fade-in at its
-        # start, fade-out near its end. Both fade to/from `fade_color`.
-        t = self.project.current_time
-        for clip in self.project.clips:
-            start = clip.start_time
-            end = clip.start_time + clip.display_duration
-            if not (start <= t <= end):
-                continue
-            alpha = 0.0
-            if clip.fade_in > 0 and t < start + clip.fade_in:
-                alpha = max(alpha, 1.0 - (t - start) / clip.fade_in)
-            if clip.fade_out > 0 and t > end - clip.fade_out:
-                alpha = max(alpha, 1.0 - (end - t) / clip.fade_out)
-            if alpha <= 0.0:
-                return
-            color = QColor(clip.fade_color or "#000000")
-            color.setAlphaF(max(0.0, min(1.0, alpha)))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QBrush(color))
-            painter.drawRect(QRectF(0, 0, w, h))
+        fade = self._fade_at(self.project.current_time)
+        if fade is None:
             return
+        color = QColor(fade[0])
+        color.setAlphaF(max(0.0, min(1.0, fade[1])))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(color))
+        painter.drawRect(QRectF(0, 0, w, h))
 
     def _paint_shape(
         self,
@@ -524,19 +518,7 @@ class AnnotationGraphicsItem(QGraphicsObject):
                 self._caption_fingerprint = fingerprint
             caption = cue_at_time(self._caption_cues, time_s)
 
-        fade = 0.0
-        for clip in self.project.clips:
-            start = clip.start_time
-            end = clip.start_time + clip.display_duration
-            if not (start <= time_s <= end):
-                continue
-            if clip.fade_in > 0 and time_s < start + clip.fade_in:
-                fade = max(fade, 1.0 - (time_s - start) / clip.fade_in)
-            if clip.fade_out > 0 and time_s > end - clip.fade_out:
-                fade = max(fade, 1.0 - (end - time_s) / clip.fade_out)
-            break
-
-        return slide.id if slide else None, annotations, caption, fade
+        return slide.id if slide else None, annotations, caption, self._fade_at(time_s)
 
     def _paint_slide(self, painter: QPainter, slide, w: float, h: float) -> None:
         rect = QRectF(0, 0, w, h)

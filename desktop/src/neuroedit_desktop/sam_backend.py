@@ -10,6 +10,7 @@ from typing import Any, Callable, Literal
 from uuid import uuid4
 
 from neuroedit_desktop.models import SamPoint
+from neuroedit_desktop.video_probe import frames_from
 
 ProgressFn = Callable[[str], None]
 CancelFn = Callable[[], bool]
@@ -564,17 +565,10 @@ class SamBackend:
             max_frames = max(1, int(os.environ.get(self.SAM3_MAX_FRAMES_ENV, "240")))
             end_time_s = start_time_s + max(0.0, duration_s)
             target_interval = max(1.0 / fps, (end_time_s - start_time_s) / max_frames)
-            # Preserve actual presentation timestamps for VFR media. Average-FPS
-            # frame indices drift from the source timeline and misalign masks.
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, start_time_s) * 1000.0)
             frames, times = [], []
             next_sample_s = start_time_s
             fallback_time_s = start_time_s
-            while True:
-                ok, frame_bgr = cap.read()
-                if not ok or frame_bgr is None:
-                    break
-                frame_time_s = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
+            for frame_time_s, frame_bgr in frames_from(cap, start_time_s):
                 if frame_time_s <= 0.0 and fallback_time_s > 0.0:
                     frame_time_s = fallback_time_s
                 fallback_time_s = frame_time_s + 1.0 / fps
@@ -646,11 +640,10 @@ class SamBackend:
     def _read_frame_from_capture(self, cap: Any, time_s: float):
         import cv2
 
-        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, time_s) * 1000.0)
-        ok, frame_bgr = cap.read()
-        if not ok or frame_bgr is None:
+        sample = next(frames_from(cap, time_s), None)
+        if sample is None:
             return None
-        return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        return cv2.cvtColor(sample[1], cv2.COLOR_BGR2RGB)
 
     def _video_duration(self, cap: Any) -> float:
         import cv2
