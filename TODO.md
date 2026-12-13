@@ -588,6 +588,33 @@ import audit.
   (`__init__ 2.py`, `__main__ 2.py`, `video_probe 2.py`, `ui/__init__ 2.py`) —
   already `.gitignore`d but physically present and confusing to tooling.
 
+### Dependency update check — 2026-12-13 (automation)
+
+Scheduled dependency scan of `desktop/pyproject.toml` +
+`desktop/requirements-release.txt` against PyPI. **No known CVEs in any shipped
+(pinned) dependency** — nothing security-urgent. Updates available are routine
+maintenance; the only security-flavored item is hardening the optional `[sam]`
+floors so a fresh install can never resolve to an old vulnerable version.
+
+- [ ] **Hardening (low urgency; SAM is optional and off by default):** raise the
+  `>=` floors in `pyproject.toml [sam]` so the resolver cannot pick a
+  known-vulnerable release. Current floors `pillow>=10`, `torch>=2.7`,
+  `transformers>=5.6` all permit versions with published CVEs (pillow <13 image
+  parsing issues; torch <2.10 untrusted-load / deserialization advisories;
+  transformers <5.10 ReDoS). A fresh install already gets patched latest
+  (pillow 13.0.0, torch 2.15.0, transformers 5.27.1 — all clean), so this only
+  closes the "old pin resolves" gap. Suggested: `pillow>=13`, `torch>=2.10`,
+  `transformers>=5.10`, `safetensors>=0.8`, `huggingface-hub>=0.30` (hub clean).
+- [ ] **opencv-python 4.13.0.92 → 5.1.0.95 (MAJOR).** Needs a deliberate test
+  pass: OpenCV 5 is a major release with API/build changes. Exercises
+  `sam_backend.py` frame extraction and `video_probe.py`. Hold until validated
+  on both supported platforms (same discipline as the requirements-release.txt
+  header). Not security-driven.
+- [ ] **Minor/patch bumps (no CVEs; refresh on next validated build):**
+  imageio-ffmpeg 0.6.0→0.8.2, numpy 2.4.6→2.5.5, PySide6 6.11.1→6.12.1,
+  pyinstaller 6.20.0→6.22.3, ruff 0.15.22→0.17.7 (lint-rule drift possible —
+  re-run `ruff check` after bumping). `pytest 9.2.0` is already latest.
+
 ## P5 — Stryker Imaging / Video Integration (parked: needs sample data)
 
 These items target compatibility with Stryker's surgical imaging stack
