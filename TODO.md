@@ -11,6 +11,41 @@ PHI story (P3) which is the trust-critical feature for clinical users. Captions
 and export polish (P4) widen the audience. Stryker/DICOM (P5) is the largest
 bet and stays parked until sample data and a design pass exist.
 
+## Dependency Updates (automation-maintained)
+
+### 2026-12-18 dependency & security check
+
+**Pinned release dependencies (`desktop/requirements-release.txt`): no known
+CVEs.** The shipped/installed surface is clean. Version drift only — review and
+bump deliberately after validating a build on both platforms (per the file's own
+note). GitHub Actions in `.github/workflows/` are SHA-pinned (good — no change).
+
+| Package | Pinned | Latest | Type | Notes |
+|---|---|---|---|---|
+| imageio-ffmpeg | 0.6.0 | 0.8.2 | minor | no CVEs |
+| numpy | 2.4.6 | 2.5.5 | minor | no CVEs |
+| opencv-python | 4.13.0.92 | 5.1.0.95 | **major** | no CVEs; major — test decode/frame-extract paths |
+| PySide6 | 6.11.1 | 6.12.1 | minor | no CVEs; Qt — verify macOS Metal render + playback |
+| pyinstaller | 6.20.0 | 6.22.3 | patch/minor | no CVEs; packaging only |
+| pytest | 9.2.0 | 9.2.0 | — | up to date |
+| ruff | 0.15.22 | 0.17.8 | minor | no CVEs; dev lint only |
+
+- [ ] **(Low/P-minor security hardening) Raise `[sam]` optional-extra floors in
+  `desktop/pyproject.toml`.** The extras use `>=` floors low enough to *permit*
+  known-vulnerable installs (a default `pip install -e ".[sam]"` pulls the latest
+  safe versions, so this is defense-in-depth, not an active exposure — and the
+  current venv has no torch per CLAUDE.md). Recommended floor bumps:
+  - `pillow>=10` → `pillow>=12.3` (many CVEs fixed through 12.3.0 / 13.0.0;
+    includes CVE-2023-4863 WebP heap overflow, CVE-2024-28219, and 2026 batch)
+  - `torch>=2.7` → `torch>=2.8` or newer (CVE-2025-3730, CVE-2025-55553/7/8/60,
+    CVE-2026-24747; note CVE-2026-4538 has no fix yet)
+  - `transformers>=5.6` → `transformers>=5.10` (CVE-2026-9856; note
+    CVE-2026-80047 has no fix yet)
+  - huggingface-hub, safetensors, torchvision floors: no CVEs, leave as-is.
+  - Optional refresh (non-security, defers to build validation): pillow 13.0.0,
+    torch 2.16.0, transformers 5.27.1, safetensors 0.8.0, huggingface-hub 2.8.0
+    (**major**, API-breaking — gate carefully), torchvision 0.29.2.
+
 ## Optimization Backlog
 _(automation-maintained — new findings appended below, checked off when implemented)_
 
