@@ -1,6 +1,15 @@
 # NeuroEdit — Session Handoff
 
-## 2026-12-23 — Visual redesign, prepared as 1.3.0 alpha 3 (on `bff04c0`)
+## 2026-12-23 — NeuroEdit 1.3.0 alpha 3 published
+
+[Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.3) · [Walkthrough](desktop/docs/releases/v1.3.0-alpha.3.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.3-verification.json)
+
+- Tagged `76094ad` as `v1.3.0-alpha.3`. Contains the visual redesign described in the next entry.
+- [Main](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51370286443) and [tag](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51372318294) passed macOS lint and tests and the required Windows checks. The informational Windows suite does not gate releases and its failures were not reviewed.
+- Verified the three public downloads against their SHA-256 digests, attestation subjects and tag, DMG checksum, ZIP app signature and updater selection from Alpha 2. Attestation signatures were not checked: the installed `gh` is Intel-only and cannot run here. Installation, update and restart remain untested.
+- Next: fix the export-end crash listed below, which Alpha 2 and Alpha 3 share.
+
+## 2026-12-23 — Visual redesign (`76094ad`, on `bff04c0`)
 
 Implements the [design review](desktop/docs/design-review-2026-12-23/README.md) the user approved the same day. Codex built the foundation and stopped on its usage limit at 02:57 EST. Claude finished it. [Walkthrough](desktop/docs/releases/v1.3.0-alpha.3.md). Results: [after/](desktop/docs/design-review-2026-12-23/after/). Features, shortcuts, panel layout, saved files and exported video are unchanged.
 
@@ -22,17 +31,17 @@ Implements the [design review](desktop/docs/design-review-2026-12-23/README.md) 
 - Real widgets captured in both themes at 1440 × 900 and at the minimum window size, with synthetic media and isolated settings. Focus rings checked on five controls.
 - Timeline repaint with 720 clips and 1,200 labels: full 4.0–4.1 ms, playhead 0.19 ms (before: 4.0–4.1 and 0.17–0.18 ms).
 - Startup run through the real `main()` offscreen: splash, then editor, splash gone about 0.33 s later.
-- Release build made locally with `requirements-release.txt` pins: `NeuroEdit.app` builds, signs ad hoc, carries tag `v1.3.0-alpha.3`, starts with isolated settings and stays up. Suite also run in that environment. One part first hit the crash below, then passed on rerun.
+- Release build made locally with `requirements-release.txt` pins: `NeuroEdit.app` builds, signs ad hoc, carries tag `v1.3.0-alpha.3`, starts and stays up. Suite also run in that environment. One part first hit the crash below, then passed on rerun.
 
 **Not verified**
 - Animations watched live on a display, hands-on use of the packaged app, Windows, VoiceOver, and real surgical footage.
 
 **Known issue, also in alpha 2 (not fixed here)**
-- The app can crash (SIGSEGV) as an export ends. `_start_export` in `ui/export_workflow.py` connects `worker.finished` to `worker.deleteLater`, which runs on the export thread while `_export_finished` drops the last Python reference on the main thread, so both destroy the same `ExportWorker`. Repeating `test_cancel_reaches_export_while_worker_is_busy` 12 times per process crashed 11 of 36 processes at `bff04c0` and at a similar rate here. Seen only in that test so far. Likely fix: keep the reference until `thread.finished`, and check the SAM and import workers for the same pattern.
+- The app can crash (SIGSEGV) or freeze as an export ends. `_start_export` in `ui/export_workflow.py` connects `worker.finished` to `worker.deleteLater`, which runs on the export thread while `_export_finished` drops the last Python reference on the main thread, so both destroy the same `ExportWorker`. Repeating `test_cancel_reaches_export_while_worker_is_busy` 12 times per process crashed 11 of 36 processes at `bff04c0` and at a similar rate here. One process deadlocked instead, with the main thread waiting on a Qt mutex and the export thread waiting on Python. Seen only in that test so far. Likely fix: keep the reference until `thread.finished`, and check the SAM and import workers for the same pattern.
 
 **Gotchas**
 - Mac symbols render only with the native Qt platform. `QT_QPA_PLATFORM=offscreen` captures show the text fallback and substitute fonts, which can clip the storage dialog. It is fine on native macOS.
-- A test file outside `desktop/tests/` does not load `conftest.py`, so `MainWindow` fixtures read and write the user's real preferences. Keep scratch tests inside `tests/`.
+- A test file outside `desktop/tests/` does not load `conftest.py`, so `MainWindow` fixtures read and write the user's real preferences. Keep scratch tests inside `tests/`. The packaged app does the same even with `HOME` and `CFFIXED_USER_HOME` redirected, so check `storage/projectRoot` before launching one for a test.
 - The project venv is in iCloud and can stall for minutes. Tests ran from a temporary local venv in `/private/tmp/neuroedit-visual-rOKkfevl/venv`, which a reboot may remove.
 
 **Next**

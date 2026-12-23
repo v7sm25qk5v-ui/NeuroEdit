@@ -4,17 +4,17 @@ NeuroEdit is a standalone desktop video editor for preparing operative video for
 conference, research, and educational use. Editing and export run locally;
 NeuroEdit does not upload video or audio to a cloud editing service.
 
-[NeuroEdit 1.3.0 alpha 2](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.2) · [Latest downloads](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/latest)
+[NeuroEdit 1.3.0 alpha 3](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.3) · [Latest downloads](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/latest)
 
-### What's new in 1.3.0 alpha 2
+### What's new in 1.3.0 alpha 3
 
-- **Trim at the playhead.** Press `[` to trim the start or `]` to trim the end.
-  Escape cancels a trim drag. Change preview speed without changing the export.
-- **More accurate cuts on variable-rate video.** Scrubbing, thumbnails and
-  export use frame timestamps when seeking by frame number drifts.
-- **Review the finished case.** Review PHI returns to skipped sections. Open
-  the exported MP4 from the completion message or **File → Export History**
-  to check redactions and audio before sharing.
+- **A redesigned editor.** New light and dark themes, clearer controls and
+  readable label presets. The current clip stands out on the timeline, and
+  narration shows its real waveform.
+- **Clearer review and export.** PHI review shows your progress. The export
+  sheet groups output, destination and privacy.
+- **Know when it is done.** A card under the Export button shows the finished
+  file, with **Review video** and **Show in Finder**.
 
 The retained security findings are tracked in [SECURITY_FIXES.md](SECURITY_FIXES.md).
 The original scan had partial coverage; these fixes do not constitute a completed audit.
@@ -55,8 +55,8 @@ The original scan had partial coverage; these fixes do not constitute a complete
 
 ### macOS
 
-Download the [Apple Silicon disk image](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.dmg)
-or [ZIP](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.zip).
+Download the [Apple Silicon disk image](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.3/NeuroEdit-v1.3.0-alpha.3-macOS-unsigned.dmg)
+or [ZIP](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.3/NeuroEdit-v1.3.0-alpha.3-macOS-unsigned.zip).
 Open the disk image or extract the ZIP, then drag `NeuroEdit.app` into Applications.
 
 The Mac app has an ad-hoc signature only. It lacks an Apple Developer ID
@@ -64,7 +64,7 @@ signature and notarization. macOS may show a developer warning.
 
 ### Windows
 
-Download the [Windows installer](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.2/NeuroEdit-v1.3.0-alpha.2-Windows-Setup.exe).
+Download the [Windows installer](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.3/NeuroEdit-v1.3.0-alpha.3-Windows-Setup.exe).
 The installer is unsigned and Windows may show a SmartScreen warning.
 
 ### Verify a download
@@ -74,7 +74,7 @@ the disk image with GitHub CLI, run this in the download folder. For the ZIP
 or Windows installer, substitute its filename.
 
 ```sh
-gh attestation verify NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.dmg --repo v7sm25qk5v-ui/NeuroEdit --source-ref refs/tags/v1.3.0-alpha.2
+gh attestation verify NeuroEdit-v1.3.0-alpha.3-macOS-unsigned.dmg --repo v7sm25qk5v-ui/NeuroEdit --source-ref refs/tags/v1.3.0-alpha.3
 ```
 
 The Windows installer is built by CI from the same source as macOS. Runtime UI
@@ -92,7 +92,7 @@ saves your work and reopens the same saved project after restarting. Checks only
 contact GitHub when requested; project media stays local.
 
 Builds from v0.5.19-alpha onward include the updater and can update to
-v1.3.0-alpha.2 in the app. Older versions must install manually once.
+v1.3.0-alpha.3 in the app. Older versions must install manually once.
 On macOS, a read-only running copy can update a single identical writable copy
 in `/Applications` or `~/Applications`. Older updater builds may still require
 a one-time manual installation if macOS translocates them. Source checkouts and
