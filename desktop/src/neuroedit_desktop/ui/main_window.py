@@ -12,13 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, SimpleQueue
 
-from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QThread, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPropertyAnimation, QThread, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QImage,
     QKeySequence,
     QShortcut,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -134,7 +136,7 @@ from neuroedit_desktop.ui.editor_panels import (
 )
 from neuroedit_desktop.ui.export_worker import ExportWorker
 from neuroedit_desktop.ui.styles import (
-    ACCENT_CYAN, BG_CARD, BORDER, BORDER_BRIGHT,
+    ACCENT_CYAN, BG_CARD, BORDER_BRIGHT,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, VIDEO_CANVAS,
 )
 from neuroedit_desktop.media_convert import (
@@ -181,6 +183,12 @@ __all__ = [
     "referenced_mask_paths",
 ]
 
+TOOL_SYMBOLS = {
+    "select": "cursorarrow", "arrow": "arrow.up.right", "text": "textformat",
+    "rect": "rectangle", "ellipse": "circle", "brush": "paintbrush.pointed",
+    "sam": "scope", "redact": "eye.slash",
+}
+
 TOOLS = [
     ("select", "Select", "V"),
     ("arrow", "Arrow", "A"),
@@ -210,6 +218,23 @@ class _PlaybackCue:
     target_ms: int
     seek_issued: bool = False
     ready: bool = False
+
+
+class _CaseNameEdit(QLineEdit):
+    """Shows the beginning of a long name at rest; typing still adds to its end."""
+
+    # A context menu or another app only borrows the focus: keep the selection.
+    _BORROWED = (Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        if event.reason() not in self._BORROWED:
+            self.end(False)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        super().focusOutEvent(event)
+        if event.reason() not in self._BORROWED:
+            self.home(False)
 
 
 class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindow):
@@ -591,16 +616,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _restyle_theme_widgets(self) -> None:
         if hasattr(self, "labels_panel"):
             self.labels_panel.restyle_presets()
-        if hasattr(self, "color_picker_btn"):
-            self.color_picker_btn.setStyleSheet(
-                f"QPushButton {{ border-radius: 9px; border: 1px solid {BORDER_BRIGHT}; background: {BG_CARD}; }}"
-                f"QPushButton:hover {{ border-color: {TEXT_PRIMARY}; }}"
-            )
         if hasattr(self, "width_label"):
             self.width_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 10px;")
         if hasattr(self, "video_view"):
             self.video_view.setStyleSheet(f"background: {VIDEO_CANVAS};")
         if hasattr(self, "timeline"):
+            self.timeline.trash.restyle()
             self.timeline.canvas._static_cache = None
             self.timeline.canvas._static_cache_key = None
             self.timeline.canvas.update()
@@ -624,7 +645,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         if wordmark is not None:
             wordmark.setStyleSheet(f"color: {TEXT_PRIMARY}; background: transparent;")
 
-    # ── Header bar (matches web app design) ──────────────────────────────
+    # ── Header bar ─────────────────────────────────────────────────────
 
     def _build_header(self) -> None:
         header = QWidget()
@@ -641,8 +662,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(4)
         outer = QVBoxLayout(header)
-        outer.setContentsMargins(14, 7, 14, 7)
-        outer.setSpacing(7)
+        outer.setContentsMargins(14, 8, 14, 8)
+        outer.setSpacing(6)
         outer.addLayout(row1)
         outer.addLayout(row2)
         layout = row1
@@ -663,15 +684,16 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         layout.addWidget(self._vdivider())
 
         # Undo / redo
-        for action, glyph in [
-            (self.undo_action, "↶"),
-            (self.redo_action, "↷"),
+        for action, glyph, symbol in [
+            (self.undo_action, "↶", "arrow.uturn.backward"),
+            (self.redo_action, "↷", "arrow.uturn.forward"),
         ]:
             btn = QPushButton(glyph)
             btn.setAccessibleName(action.text())
             btn.setToolTip(f"{action.text()} ({action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)})")
             btn.setFixedSize(32, 32)
             btn.setProperty("role", "iconButton")
+            ui_styles.set_symbol(btn, symbol, icon_only=True)
             btn.clicked.connect(action.trigger)
             action.changed.connect(lambda b=btn, a=action: b.setEnabled(a.isEnabled()))
             btn.setEnabled(action.isEnabled())
@@ -680,7 +702,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         layout.addWidget(self._vdivider())
 
         # Project name
-        self.project_name = QLineEdit(self.project.project_name)
+        self.project_name = _CaseNameEdit(self.project.project_name)
+        self.project_name.setObjectName("caseName")
         self.project_name.setMinimumWidth(136)
         self.project_name.setMaximumWidth(280)
         self.project_name.setAccessibleName("Case name")
@@ -694,25 +717,32 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.panel_buttons: dict[str, QPushButton] = {}
         self.panel_group = QButtonGroup(self)
         self.panel_group.setExclusive(True)
+        switch = QWidget()
+        switch.setObjectName("panelSwitch")
+        tabs = QHBoxLayout(switch)
+        tabs.setContentsMargins(2, 2, 2, 2)
+        tabs.setSpacing(1)
+        row1.addWidget(switch)
+        row1.addSpacing(6)
         for panel, label in PANELS.items():
             btn = QPushButton(label)
             btn.setProperty("role", "panelTab")
             btn.setCheckable(True)
-            btn.setFixedHeight(32)
+            btn.setFixedHeight(28)
             btn.clicked.connect(lambda _=False, p=panel: self._set_panel(p))
             self.panel_group.addButton(btn)
             self.panel_buttons[panel] = btn
-            row1.addWidget(btn)
+            tabs.addWidget(btn)
             if panel == self.project.active_panel:
                 btn.setChecked(True)
 
-        row1.addWidget(self._vdivider())
         self.review_btn = QPushButton("Review PHI")
         self.review_btn.setToolTip("Check footage, narration and captions for patient identifiers")
         self.review_btn.clicked.connect(self.phi_review_action.trigger)
         row1.addWidget(self.review_btn)
         self.export_btn = QPushButton("Export")
-        self.export_btn.setProperty("variant", "emerald")
+        self.export_btn.setObjectName("exportButton")
+        self.export_btn.setProperty("variant", "primary")
         self.export_btn.setFixedHeight(32)
         self.export_btn.clicked.connect(self._export_button_clicked)
         row1.addWidget(self.export_btn)
@@ -737,7 +767,8 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             if tool == self.project.active_tool:
                 btn.setChecked(True)
 
-        layout.addWidget(self._vdivider())
+        self._tool_divider = self._vdivider()
+        layout.addWidget(self._tool_divider)
         self.tool_hint = QLabel()
         self.tool_hint.setProperty("role", "muted")
         layout.addWidget(self.tool_hint)
@@ -754,23 +785,18 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             btn = QPushButton()
             btn.setFixedSize(18, 18)
             btn.setToolTip(color)
+            btn.setAccessibleName(f"Annotation color {color}")
             btn.setCheckable(True)
-            btn.setStyleSheet(self._swatch_css(color, checked=color == self.project.draw_color))
             btn.clicked.connect(lambda _=False, c=color: self._set_color_from_swatch(c))
             self.swatch_group.addButton(btn)
             self._swatch_buttons[color] = btn
             layout.addWidget(btn)
-            if color == self.project.draw_color:
-                btn.setChecked(True)
 
         # Custom color picker
         self.color_picker_btn = QPushButton()
         self.color_picker_btn.setFixedSize(18, 18)
         self.color_picker_btn.setToolTip("Custom color…")
-        self.color_picker_btn.setStyleSheet(
-            f"QPushButton {{ border-radius: 9px; border: 1px solid {BORDER_BRIGHT}; background: {BG_CARD}; }}"
-            f"QPushButton:hover {{ border-color: white; }}"
-        )
+        self.color_picker_btn.setAccessibleName("Choose a custom annotation color")
         self.color_picker_btn.clicked.connect(self._choose_color)
         layout.addWidget(self.color_picker_btn)
 
@@ -839,18 +865,33 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self._main_vbox = vbox
         self.setCentralWidget(container)
 
+    # Below this width the tool names alone fit beside the drawing options.
+    TOOL_SYMBOLS_MIN_WIDTH = 1180
+
+    def _refresh_tool_symbols(self) -> None:
+        roomy = self.width() >= self.TOOL_SYMBOLS_MIN_WIDTH
+        for tool, button in self.tool_buttons.items():
+            if roomy and button.icon().isNull():
+                ui_styles.set_symbol(button, TOOL_SYMBOLS[tool])
+            elif not roomy and not button.icon().isNull():
+                button.setIcon(QIcon())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._refresh_tool_symbols()
+
     def _vdivider(self) -> QWidget:
         d = QFrame()
         d.setFrameShape(QFrame.Shape.VLine)
-        d.setFixedHeight(24)
-        d.setStyleSheet(f"color: {BORDER}; background: {BORDER};")
+        d.setFixedSize(1, 18)
+        d.setProperty("role", "headerDivider")
         return d
 
     def _swatch_css(self, color: str, checked: bool = False) -> str:
-        border = "white" if checked else "transparent"
+        border = f"2px solid {TEXT_PRIMARY}" if checked else f"1px solid {BORDER_BRIGHT}"
         return (
-            f"QPushButton {{ border-radius: 10px; border: 2px solid {border}; background: {color}; }}"
-            f"QPushButton:checked {{ border-color: white; }}"
+            f"QPushButton {{ border-radius: 9px; padding: 0; border: {border}; background: {color}; }}"
+            f"QPushButton:hover, QPushButton:focus {{ border: 2px solid {ui_styles.SELECTION_OUTLINE}; }}"
         )
 
     # ── Central UI (video + panels + timeline) ────────────────────────────
@@ -909,6 +950,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         back_btn.clicked.connect(lambda: self._step_frame(-1))
 
         self.play_button = QPushButton("▶")
+        self.play_button.setObjectName("playButton")
         self.play_button.setFixedSize(38, 38)
         self.play_button.setProperty("variant", "primary")
         self.play_button.setToolTip("Play or pause (Space)")
@@ -921,18 +963,24 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
 
         for b in (skip_back_btn, back_btn, self.play_button, fwd_btn):
             b.setProperty("role", "iconButton")
+            b.setAccessibleName(b.toolTip())
+
+        ui_styles.set_symbol(skip_back_btn, "backward.end.fill", icon_only=True)
+        ui_styles.set_symbol(back_btn, "chevron.left", icon_only=True)
+        ui_styles.set_symbol(fwd_btn, "chevron.right", icon_only=True)
 
         controls.addWidget(skip_back_btn)
         controls.addWidget(back_btn)
         controls.addWidget(self.play_button)
         controls.addWidget(fwd_btn)
 
-        self.time_label = QLabel("0:00.0")
-        self.time_label.setProperty("role", "muted")
-        controls.addWidget(self.time_label)
+        # The timeline owns the live readout, including trim previews.
+        self.timeline = RichTimelineWidget(self.project)
+        controls.addWidget(self.timeline.time_label)
 
         self.take_still_btn = QPushButton("Take Still")
-        self.take_still_btn.setProperty("variant", "cyan")
+        self.take_still_btn.setProperty("role", "quietAction")
+        ui_styles.set_symbol(self.take_still_btn, "camera")
         self.take_still_btn.setToolTip("Capture the current preview and insert it as a slide.")
         self.take_still_btn.clicked.connect(self._take_still)
         controls.addWidget(self.take_still_btn)
@@ -954,7 +1002,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.speed_btn.setMenu(speeds)
 
         # Timeline
-        self.timeline = RichTimelineWidget(self.project)
         # Share one full-width transport/editing bar above the tracks. Keep the
         # timeline controls scrollable when the window is narrow.
         self.timeline.layout().removeWidget(self.timeline.toolbar_scroll)
@@ -984,6 +1031,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.media_scroll.setObjectName("mediaExplorerScroll")
         self.media_scroll.setWidget(self.media_panel)
         self.media_scroll.setWidgetResizable(True)
+        self.media_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.media_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.media_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.media_scroll.setMinimumWidth(250)
@@ -1060,6 +1108,16 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.panel_scroll = QScrollArea()
         self.panel_scroll.setObjectName("rightPanelScroll")
         self.panel_scroll.setWidget(self.panels)
+        self.panel_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # Fade only the visible inspector area. The video and timeline never
+        # take part in the effect or wait for it to complete.
+        opacity = QGraphicsOpacityEffect()
+        opacity.setEnabled(False)
+        self.panel_scroll.viewport().setGraphicsEffect(opacity)
+        self._panel_fade = QPropertyAnimation(opacity, b"opacity", self)
+        self._panel_fade.setStartValue(0.75)
+        self._panel_fade.setEndValue(1.0)
+        self._panel_fade.finished.connect(lambda: opacity.setEnabled(False))
         self.panel_scroll.setWidgetResizable(True)
         self.panel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.panel_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -1131,8 +1189,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     # ── Status bar ────────────────────────────────────────────────────────
 
     def _build_statusbar(self) -> None:
-        self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("Ready")
+        bar = QStatusBar()
+        self.setStatusBar(bar)
+        bar.messageChanged.connect(
+            lambda message: bar.setToolTip(str(self.store.project_path) if message == "Autosaved" else "")
+        )
+        bar.showMessage("Ready")
 
     # ── Refresh ───────────────────────────────────────────────────────────
 
@@ -1145,6 +1207,9 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self._seek_global(self.project.current_time)
         self.project_name.blockSignals(True)
         self.project_name.setText(self.project.project_name)
+        if not self.project_name.hasFocus():
+            self.project_name.home(False)
+        self.project_name.setToolTip(self.project.project_name)
         self.project_name.blockSignals(False)
 
         self.label_input.blockSignals(True)
@@ -1167,22 +1232,37 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.tool_hint.setText(hints.get(tool, ""))
         self.tool_hint.setVisible(bool(self.tool_hint.text()))
         self.draw_options.setVisible(tool not in hints)
+        self._tool_divider.setVisible(tool not in hints or bool(self.tool_hint.text()))
         self.width_slider.setVisible(tool != "text")
         self.width_label.setVisible(tool != "text")
 
         # Color swatches
+        selected = self.project.draw_color.lower()
+        # A custom color or anatomy preset may not have a matching swatch.
+        self.swatch_group.setExclusive(False)
         for color, btn in self._swatch_buttons.items():
-            checked = color.lower() == self.project.draw_color.lower()
-            btn.setChecked(checked)
-            style = self._swatch_css(color, checked=checked)
+            btn.setChecked(color == selected)
+            style = self._swatch_css(color, checked=btn.isChecked())
             if btn.styleSheet() != style:
                 btn.setStyleSheet(style)
+        self.swatch_group.setExclusive(True)
+        custom = selected not in self._swatch_buttons
+        style = self._swatch_css(QColor(selected).name() if custom else BG_CARD, checked=custom)
+        if self.color_picker_btn.styleSheet() != style:
+            self.color_picker_btn.setStyleSheet(style)
 
         active = self.project.active_panel
         self.panel_buttons.get(active, self.panel_buttons["edit"]).setChecked(True)
-        self.panel_scroll.setVisible(active in self.inspector_panels)
-        if active in self.inspector_panels:
-            self.panels.setCurrentWidget(self.inspector_panels[active])
+        panel = self.inspector_panels.get(active)
+        changed = self.panel_scroll.isHidden() or self.panels.currentWidget() is not panel
+        self.panel_scroll.setVisible(panel is not None)
+        if panel is not None and changed:
+            self.panels.setCurrentWidget(panel)
+            if ui_styles.motion_enabled(self):
+                self._panel_fade.stop()
+                self._panel_fade.setDuration(120)
+                self._panel_fade.targetObject().setEnabled(True)
+                self._panel_fade.start()
         # Importing the optional SAM runtime competes with playback and can
         # delay an immediate quit. Only probe when the editor shows SAM.
         if (self.project.active_panel == "sam" and not self._sam_probe_started
@@ -1202,7 +1282,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self.store.project_path.parent / "audio",
         )
         self.video_view.update_annotations()
-        self.time_label.setText(format_time(self.project.current_time))
         self._refresh_preview_speed()
 
     # ── Helpers ───────────────────────────────────────────────────────────
@@ -2476,10 +2555,16 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         if self._dropped_media_paths(event.mimeData()):
             event.acceptProposedAction()
+            self.video_view.set_drop_active(True)
         else:
             event.ignore()
 
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self.video_view.set_drop_active(False)
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        self.video_view.set_drop_active(False)
         paths = self._dropped_media_paths(event.mimeData())
         if not paths:
             event.ignore()
@@ -3012,7 +3097,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self._scrub_decoder.request(target)
         self.timeline.refresh_playhead(previous_time)
         self.video_view.update_annotations()
-        self.time_label.setText(format_time(self.project.current_time))
 
     def _poll_scrub_frame(self) -> None:
         if self._scrub_project is not self.project:
@@ -3087,11 +3171,12 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.audio_preview.sync(self.project, self._timeline_playing and self._pending_seek_ms is None, seek=True)
         self._refresh_timeline_playhead(previous_time, previous_clip, previous_duration)
         self.video_view.update_annotations()
-        self.time_label.setText(format_time(self.project.current_time))
 
     def _refresh_timeline_playhead(
         self, previous_time: float, previous_clip: str | None, previous_duration: float,
     ) -> None:
+        if previous_clip != self.project.active_clip_id:
+            self.media_panel.select_current()
         if previous_clip != self.project.active_clip_id or previous_duration != self.project.duration:
             self.timeline.refresh()
         else:
@@ -3127,7 +3212,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
             self._last_timeline_tick = time.monotonic()
         self.timeline.refresh()
         self.video_view.update_annotations()
-        self.time_label.setText(format_time(self.project.current_time))
 
     def _tick_timeline_playback(self) -> None:
         if not self._timeline_playing:
@@ -3182,7 +3266,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.audio_preview.sync(self.project, self._timeline_playing and self._pending_seek_ms is None)
         self._refresh_timeline_playhead(previous_time, previous_clip, previous_duration)
         self.video_view.update_annotations_for_time(previous_time, self.project.current_time)
-        self.time_label.setText(format_time(self.project.current_time))
 
     def _sync_player_to_timeline(self, *, play: bool, exact_seek: bool = False) -> None:
         # An explicit seek syncs narration once, after the video seek is set.

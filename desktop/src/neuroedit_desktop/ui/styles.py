@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QWidget
 
 ThemeMode = Literal["light", "dark", "system"]
 ResolvedTheme = Literal["light", "dark"]
@@ -23,6 +23,9 @@ class ThemeTokens:
     bg_tertiary: str
     bg_card: str
     bg_hover: str
+    selected: str
+    selected_ink: str
+    selected_border: str
     border: str
     border_bright: str
     primary: str
@@ -49,25 +52,28 @@ class ThemeTokens:
 
 
 LIGHT_THEME = ThemeTokens(
-    bg_primary="#e6ecf2",
-    bg_secondary="#f5f8fb",
-    bg_tertiary="#dde5ed",
-    bg_card="#fbfcfe",
-    bg_hover="#d3dfea",
-    border="#c4d1dd",
-    border_bright="#93a7ba",
-    primary="#33383e",
-    primary_hover="#4a5058",
+    bg_primary="#f2f5f9",
+    bg_secondary="#f9fbfd",
+    bg_tertiary="#ebf1f7",
+    bg_card="#ffffff",
+    bg_hover="#e5edf5",
+    selected="#dfedfc",
+    selected_ink="#173f69",
+    selected_border="#5683af",
+    border="#d6e0eb",
+    border_bright="#a3b8cd",
+    primary="#233954",
+    primary_hover="#324f70",
     accent_cyan="#2f6690",
     accent_emerald="#276749",
     accent_amber="#76500f",
     accent_red="#9f2f24",
     accent_slides="#76588a",
     selection_outline="#2a6fb0",
-    text_primary="#25292e",
-    text_secondary="#4a525b",
-    text_muted="#56606b",
-    text_dim="#77818c",
+    text_primary="#162738",
+    text_secondary="#344a60",
+    text_muted="#506378",
+    text_dim="#5a6c80",
     on_primary="#ffffff",
     on_primary_hover="#ffffff",
     on_success="#ffffff",
@@ -80,15 +86,18 @@ LIGHT_THEME = ThemeTokens(
 )
 
 DARK_THEME = ThemeTokens(
-    bg_primary="#161819",
-    bg_secondary="#1c1f22",
-    bg_tertiary="#22262a",
-    bg_card="#2a2e33",
-    bg_hover="#33383e",
-    border="#3a4047",
-    border_bright="#56606b",
-    primary="#8fb4d8",
-    primary_hover="#a6c4e2",
+    bg_primary="#14191f",
+    bg_secondary="#1b222b",
+    bg_tertiary="#212b36",
+    bg_card="#28323e",
+    bg_hover="#313e4e",
+    selected="#243f5c",
+    selected_ink="#e0efff",
+    selected_border="#79a8d8",
+    border="#354252",
+    border_bright="#54677b",
+    primary="#a1c9ef",
+    primary_hover="#bdddfb",
     accent_cyan="#7cc0dc",
     accent_emerald="#3ccf93",
     accent_amber="#f5b23d",
@@ -98,7 +107,7 @@ DARK_THEME = ThemeTokens(
     text_primary="#e7eaee",
     text_secondary="#b4bcc5",
     text_muted="#9ba5b0",
-    text_dim="#78828d",
+    text_dim="#91a2b5",
     on_primary="#15181b",
     on_primary_hover="#15181b",
     on_success="#06281a",
@@ -169,14 +178,57 @@ def _rgba(hex_color: str, alpha: float) -> str:
 
 
 # ── Shape / spacing scale (px) ──────────────────────────────────────────────
-RADIUS_SM = 10
-RADIUS_MD = 12
-RADIUS_LG = 16
+RADIUS_SM = 5
+RADIUS_MD = 6
+RADIUS_LG = 12
 SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG = 4, 8, 12, 16
 ICON_SM, ICON_MD = 18, 32
 
+
+def set_color_key(button: QPushButton, color: str) -> None:
+    """Keep the actual annotation color separate from the readable button label."""
+    swatch = QPixmap(10, 10)
+    swatch.fill(QColor(color))
+    button.setIcon(QIcon(swatch))
+    button.setIconSize(swatch.size())
+
+
+def motion_enabled(widget: QWidget) -> bool:
+    """Whether this widget is on screen and the system style allows animation."""
+    return widget.isVisible() and bool(
+        widget.style().styleHint(QStyle.StyleHint.SH_Widget_Animate, None, widget)
+    )
+
+
+def set_symbol(
+    button: QPushButton, name: str, *, icon_only: bool = False, color: str | None = None,
+) -> None:
+    """Use a native Mac symbol when available, keeping the existing text fallback.
+
+    Symbols follow the theme's text color unless `color` is given.
+    """
+    if sys.platform != "darwin":
+        return
+    icon = QIcon.fromTheme(name)
+    if icon.isNull():
+        return
+    if color is not None:
+        pixmap = icon.pixmap(QSize(32, 32))
+        painter = QPainter(pixmap)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(pixmap.rect(), QColor(color))
+        painter.end()
+        icon = QIcon(pixmap)
+    button.setIcon(icon)
+    button.setIconSize(QSize(15, 15))
+    if icon_only:
+        if not button.accessibleName():
+            button.setAccessibleName(button.toolTip() or button.text())
+        button.setText("")
+
+
 _ICON_DIR = Path(tempfile.gettempdir()) / "neuroedit-ui-icons"
-_CHEVRON_POINTS = {"up": "2,6.5 5,3.5 8,6.5", "down": "2,3.5 5,6.5 8,3.5"}
+_CHEVRON_POINTS = {"up": "2,6.5 5,3.5 8,6.5", "down": "2,3.5 5,6.5 8,3.5", "check": "2,5.2 4.2,7.4 8,2.8"}
 
 
 def _chevron_icon(direction: str, color: str) -> str:
@@ -194,10 +246,13 @@ def _chevron_icon(direction: str, color: str) -> str:
 
 
 def _build_stylesheet(t: ThemeTokens) -> str:
+    mono = {"darwin": "Menlo", "win32": "Consolas"}.get(sys.platform, "monospace")
     up = _chevron_icon("up", t.text_secondary)
     down = _chevron_icon("down", t.text_secondary)
     up_dim = _chevron_icon("up", t.text_dim)
     down_dim = _chevron_icon("down", t.text_dim)
+    check = _chevron_icon("check", t.on_primary)
+    check_dim = _chevron_icon("check", t.text_dim)
     return f"""
 QMainWindow,
 QWidget#appRoot {{
@@ -212,14 +267,26 @@ QWidget {{
 }}
 
 QWidget#appHeader {{
-    background: {t.bg_tertiary};
+    background: {t.bg_secondary};
     border-bottom: 1px solid {t.border};
 }}
 
+QFrame[role="headerDivider"] {{ border: none; background: {t.border}; }}
+
+QLineEdit#caseName {{
+    background: transparent;
+    border-color: transparent;
+    font-size: 14px;
+    font-weight: 600;
+}}
+QLineEdit#caseName:hover {{ background: {t.bg_hover}; }}
+QLineEdit#caseName:focus {{ background: {t.bg_card}; border-color: {t.selection_outline}; }}
+
 QStatusBar {{
-    background: {t.bg_tertiary};
+    background: {t.bg_primary};
     border-top: 1px solid {t.border};
     color: {t.text_muted};
+    font-size: 12px;
 }}
 
 QLabel {{
@@ -237,12 +304,37 @@ QLabel[role="muted"] {{
     font-size: 12px;
 }}
 
+QLabel[role="section"] {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {t.text_primary};
+}}
+
+QLabel[role="timecode"], QLabel[role="recordTimer"] {{
+    font-family: "{mono}";
+    font-size: 13px;
+    color: {t.text_primary};
+}}
+QLabel[role="recordTimer"] {{ font-size: 24px; font-weight: 600; }}
+
+QProgressBar#reviewProgress, QProgressBar#samProgress {{
+    background: {t.selected};
+    border: none;
+    border-radius: 2px;
+}}
+QProgressBar#reviewProgress::chunk, QProgressBar#samProgress::chunk {{
+    background: {t.accent_cyan};
+    border-radius: 2px;
+}}
+
 QFrame#controlsBar,
 TimelineWidget,
 RichTimelineWidget {{
     background: {t.bg_secondary};
     border-top: 1px solid {t.border};
 }}
+
+QWidget#timelineToolbar {{ background: {t.bg_secondary}; }}
 
 QStackedWidget#rightPanel {{
     background: {t.bg_secondary};
@@ -263,8 +355,23 @@ QToolButton {{
     border: 1px solid {t.border};
     border-radius: {RADIUS_MD}px;
     color: {t.text_primary};
-    padding: 7px 11px;
-    font-weight: 600;
+    padding: 6px 10px;
+    font-weight: 500;
+}}
+
+QPushButton#playButton {{ border-radius: 19px; }}
+QPushButton#exportButton {{ padding: 0 16px; }}
+
+QPushButton[role="quietAction"] {{
+    background: transparent;
+    border-color: transparent;
+    color: {t.text_secondary};
+    padding: 4px 7px;
+}}
+
+QPushButton[importAction="true"] {{
+    text-align: left;
+    padding-left: 10px;
 }}
 
 QPushButton[role="iconButton"] {{
@@ -289,20 +396,21 @@ QPushButton[role="panelTab"] {{
     padding: 5px 7px;
 }}
 
+QWidget#panelSwitch {{
+    background: {t.bg_tertiary};
+    border: 1px solid {t.border};
+    border-radius: {RADIUS_MD + 2}px;
+}}
+
 QPushButton[role="panelTab"]:hover {{
     background: {t.bg_hover};
     border-color: {t.border};
     color: {t.text_primary};
 }}
 
-QPushButton[role="panelTab"]:checked {{
-    background: {t.bg_hover};
-    border-color: {t.border_bright};
-    color: {t.text_primary};
-}}
-
 QPushButton:hover,
 QToolButton:hover,
+QPushButton[role="quietAction"]:hover,
 QPushButton[role="iconButton"]:hover,
 QPushButton[role="rateButton"]:hover {{
     background: {t.bg_hover};
@@ -314,6 +422,7 @@ QPushButton:checked,
 QToolButton:checked,
 QPushButton[role="iconButton"]:checked,
 QPushButton[variant="primary"] {{
+    font-weight: 600;
     background: {t.primary};
     border-color: {t.primary};
     color: {t.on_primary};
@@ -340,6 +449,46 @@ QPushButton[variant="primary"]:pressed {{
     color: {t.on_primary_hover};
 }}
 
+QPushButton[role="panelTab"]:checked,
+QPushButton[role="choice"]:checked {{
+    background: {t.selected};
+    border-color: {t.selected_border};
+    color: {t.selected_ink};
+    font-weight: 600;
+}}
+
+QCheckBox, QRadioButton {{ spacing: 6px; }}
+QCheckBox::indicator:unchecked {{
+    width: 13px;
+    height: 13px;
+    border: 1px solid {t.text_dim};
+    border-radius: 3px;
+    background: {t.bg_card};
+}}
+QCheckBox::indicator:unchecked:hover, QCheckBox::indicator:unchecked:focus {{
+    border-color: {t.selection_outline};
+    background: {t.selected};
+}}
+QCheckBox::indicator:unchecked:disabled {{
+    border-color: {t.border_bright};
+    background: {t.bg_primary};
+}}
+QCheckBox::indicator:checked {{
+    width: 13px;
+    height: 13px;
+    border: 1px solid {t.primary};
+    border-radius: 3px;
+    background: {t.primary};
+    image: url("{check}");
+}}
+QCheckBox::indicator:checked:hover, QCheckBox::indicator:checked:focus {{
+    border-color: {t.selection_outline};
+}}
+QCheckBox::indicator:checked:disabled {{
+    border-color: {t.border_bright};
+    background: {t.bg_primary};
+    image: url("{check_dim}");
+}}
 QCheckBox:hover,
 QRadioButton:hover {{
     color: {t.text_primary};
@@ -376,11 +525,17 @@ QPushButton[variant="danger"] {{
 }}
 
 QPushButton:enabled:focus,
+QPushButton[role]:enabled:focus,
 QToolButton:enabled:focus,
 QPushButton[role="iconButton"]:enabled:focus {{
     border-color: {t.selection_outline};
     outline: none;
 }}
+
+/* A 1px ring disappears against a solid fill. */
+QPushButton[variant="primary"]:enabled:focus {{ border: 2px solid {t.selection_outline}; padding: 5px 9px; }}
+QPushButton#exportButton:enabled:focus {{ padding: 0 15px; }}
+QPushButton#playButton:enabled:focus {{ padding: 0; }}
 
 QPushButton:disabled,
 QToolButton:disabled,
@@ -506,13 +661,30 @@ QComboBox QAbstractItemView {{
 
 QListWidget {{
     outline: none;
+    padding: 3px;
 }}
+
+QListWidget#mediaClips {{
+    padding: 1px;
+    border-color: transparent;
+    background: transparent;
+}}
+QListWidget#mediaClips:focus {{ border-color: {t.selection_outline}; }}
+
+QTreeView#mediaFiles {{
+    background: transparent;
+    border: none;
+    outline: none;
+}}
+QTreeView#mediaFiles::item {{ padding: 3px 2px; color: {t.text_secondary}; }}
+QTreeView#mediaFiles::item:hover {{ background: {t.bg_hover}; color: {t.text_primary}; }}
+QTreeView#mediaFiles::item:selected {{ background: {t.selected}; color: {t.selected_ink}; }}
 
 QListWidget::item {{
     border: 1px solid transparent;
     border-radius: {RADIUS_SM}px;
-    padding: 9px;
-    margin: 2px;
+    padding: 6px 9px;
+    margin: 1px;
     color: {t.text_secondary};
 }}
 
@@ -523,9 +695,9 @@ QListWidget::item:hover {{
 }}
 
 QListWidget::item:selected {{
-    background: {t.bg_card};
-    border-color: {t.border_bright};
-    color: {t.text_primary};
+    background: {t.selected};
+    border-color: {t.selected_border};
+    color: {t.selected_ink};
 }}
 
 QSlider::groove:horizontal {{
@@ -548,16 +720,11 @@ QSlider::handle:horizontal {{
     border-radius: 7px;
 }}
 
-QSplitter::handle {{
-    background: {t.border};
-}}
-
-QSplitter::handle:horizontal {{
-    width: 1px;
-}}
+QSplitter::handle {{ background: {t.bg_secondary}; }}
+QSplitter::handle:hover {{ background: {t.selected_border}; }}
 
 QScrollBar {{
-    background: {t.bg_tertiary};
+    background: transparent;
     border: none;
     border-radius: 6px;
     margin: 0;
@@ -567,8 +734,9 @@ QScrollBar:vertical {{ width: 12px; }}
 QScrollBar:horizontal {{ height: 12px; }}
 
 QScrollBar::handle {{
-    background: {t.text_dim};
-    border: 2px solid {t.bg_tertiary};
+    background: {t.border_bright};
+    border: 3px solid transparent;
+    background-clip: padding;
     border-radius: 6px;
 }}
 
@@ -594,14 +762,16 @@ QAbstractScrollArea::corner {{
 }}
 
 QMenu {{
-    background: {t.bg_tertiary};
+    background: {t.bg_card};
     border: 1px solid {t.border};
     color: {t.text_primary};
+    padding: 4px;
 }}
 
 QMenu::item:selected {{
-    background: {t.primary};
-    color: {t.on_primary};
+    background: {t.selected};
+    color: {t.selected_ink};
+    border-radius: {RADIUS_SM}px;
 }}
 """
 
@@ -610,7 +780,7 @@ def _apply_tokens(t: ThemeTokens) -> None:
     global BG_PRIMARY, BG_SECONDARY, BG_TERTIARY, BG_CARD, BG_HOVER
     global BORDER, BORDER_BRIGHT, PRIMARY, PRIMARY_HOVER
     global ACCENT_CYAN, ACCENT_EMERALD, ACCENT_AMBER, ACCENT_RED, ACCENT_SLIDES
-    global SELECTION_OUTLINE, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_MUTED, TEXT_DIM
+    global ON_PRIMARY, SELECTION_OUTLINE, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_MUTED, TEXT_DIM
     global SURFACE, SURFACE_RAISED, SURFACE_SUNKEN, SURFACE_HEADER
     global ACCENT_PRIMARY, ACCENT_CLINICAL, BORDER_SUBTLE, FOCUS_RING
     global DANGER, WARNING, SUCCESS, VIDEO_CANVAS
@@ -626,6 +796,7 @@ def _apply_tokens(t: ThemeTokens) -> None:
     BORDER_BRIGHT = t.border_bright
     PRIMARY = t.primary
     PRIMARY_HOVER = t.primary_hover
+    ON_PRIMARY = t.on_primary
     ACCENT_CYAN = t.accent_cyan
     ACCENT_EMERALD = t.accent_emerald
     ACCENT_AMBER = t.accent_amber
@@ -663,7 +834,7 @@ _apply_tokens(LIGHT_THEME)
 
 EXPORTED_COLOR_NAMES = (
     "BG_PRIMARY", "BG_SECONDARY", "BG_TERTIARY", "BG_CARD", "BG_HOVER",
-    "BORDER", "BORDER_BRIGHT", "PRIMARY", "PRIMARY_HOVER",
+    "BORDER", "BORDER_BRIGHT", "PRIMARY", "PRIMARY_HOVER", "ON_PRIMARY",
     "ACCENT_CYAN", "ACCENT_EMERALD", "ACCENT_AMBER", "ACCENT_RED", "ACCENT_SLIDES",
     "SELECTION_OUTLINE", "TEXT_PRIMARY", "TEXT_SECONDARY", "TEXT_MUTED", "TEXT_DIM",
     "SURFACE", "SURFACE_RAISED", "SURFACE_SUNKEN", "SURFACE_HEADER",

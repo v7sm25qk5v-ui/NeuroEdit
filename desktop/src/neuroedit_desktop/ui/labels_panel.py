@@ -160,7 +160,7 @@ class LabelsPanel(QWidget):
             btn.setToolTip(color)
             btn.setStyleSheet(
                 f"QPushButton {{ border-radius: 9px; border: 2px solid transparent; background: {color}; }}"
-                f"QPushButton:hover {{ border-color: white; }}"
+                f"QPushButton:hover, QPushButton:focus {{ border-color: {styles.SELECTION_OUTLINE}; }}"
             )
             btn.clicked.connect(lambda _=False, c=color: self._color_clicked(c))
             self._color_buttons[color] = btn
@@ -192,8 +192,8 @@ class LabelsPanel(QWidget):
         builtin_grid_widget = QWidget()
         self._builtin_grid = QGridLayout(builtin_grid_widget)
         self._builtin_grid.setContentsMargins(0, 0, 0, 0)
-        self._builtin_grid.setHorizontalSpacing(6)
-        self._builtin_grid.setVerticalSpacing(6)
+        self._builtin_grid.setHorizontalSpacing(10)
+        self._builtin_grid.setVerticalSpacing(4)
         self._builtin_buttons: list[tuple[QPushButton, str]] = []
         for idx, (label, color) in enumerate(ANATOMY_PRESETS):
             btn = QPushButton(label)
@@ -203,7 +203,8 @@ class LabelsPanel(QWidget):
                     self.preset_selected.emit(preset_label, c)
                 )
             )
-            btn.setStyleSheet(self._builtin_css(color))
+            styles.set_color_key(btn, color)
+            btn.setStyleSheet(self._preset_css())
             self._builtin_buttons.append((btn, color))
             self._builtin_grid.addWidget(btn, idx // 2, idx % 2)
         presets_layout.addWidget(builtin_grid_widget)
@@ -226,7 +227,7 @@ class LabelsPanel(QWidget):
         self._new_preset_edit.setFixedHeight(26)
         add_preset_btn = QPushButton("Add")
         add_preset_btn.setFixedHeight(26)
-        add_preset_btn.setFixedWidth(44)
+        add_preset_btn.setMinimumWidth(52)
         add_preset_btn.clicked.connect(self._add_custom_preset)
         self._new_preset_edit.returnPressed.connect(self._add_custom_preset)
         add_row.addWidget(self._new_preset_edit, 1)
@@ -358,25 +359,27 @@ class LabelsPanel(QWidget):
     @staticmethod
     def _toggle_css() -> str:
         return (
-            f"QPushButton {{ text-align: left; border: none; background: transparent;"
-            f"  color: {styles.TEXT_MUTED}; padding: 2px 0; font-size: 11px; }}"
+            f"QPushButton {{ text-align: left; border: 1px solid transparent; background: transparent;"
+            f"  color: {styles.TEXT_MUTED}; padding: 2px 0; font-size: 13px; font-weight: 600; }}"
+            f"QPushButton:focus {{ border-color: {styles.FOCUS_RING}; }}"
             f"QPushButton:hover {{ color: {styles.TEXT_PRIMARY}; }}"
         )
 
     @staticmethod
-    def _builtin_css(color: str) -> str:
+    def _preset_css() -> str:
         return (
-            f"QPushButton {{ color: {color}; border: 1px solid {styles.BORDER};"
-            f" background: {styles.BG_CARD}; border-radius: 10px;"
-            f" padding: 5px 7px; font-size: 10px; text-align: left; }}"
-            f"QPushButton:hover {{ border-color: {color}; background: {styles.BG_HOVER}; }}"
+            f"QPushButton {{ color: {styles.TEXT_PRIMARY}; border: 1px solid transparent;"
+            f" background: {styles.BG_CARD}; border-radius: {styles.RADIUS_SM}px;"
+            f" padding: 4px 8px; font-size: 12px; text-align: left; }}"
+            f"QPushButton:hover {{ border-color: {styles.BORDER_BRIGHT}; background: {styles.BG_HOVER}; }}"
+            f"QPushButton:focus {{ border-color: {styles.FOCUS_RING}; }}"
         )
 
     def restyle_presets(self) -> None:
         """Re-apply the preset button styles after a theme switch."""
         self._presets_toggle.setStyleSheet(self._toggle_css())
-        for btn, color in self._builtin_buttons:
-            btn.setStyleSheet(self._builtin_css(color))
+        for btn, _ in self._builtin_buttons:
+            btn.setStyleSheet(self._preset_css())
         self._refresh_custom_grid()
 
     def _toggle_presets(self) -> None:
@@ -399,12 +402,7 @@ class LabelsPanel(QWidget):
             btn.clicked.connect(
                 lambda _=False, pl=preset_label: self.preset_selected.emit(pl, self.project.draw_color)
             )
-            btn.setStyleSheet(
-                f"QPushButton {{ color: {styles.TEXT_SECONDARY}; border: 1px solid {styles.BORDER};"
-                f" background: {styles.BG_CARD}; border-radius: 10px;"
-                f" padding: 5px 7px; font-size: 10px; text-align: left; }}"
-                f"QPushButton:hover {{ border-color: {styles.BORDER_BRIGHT}; background: {styles.BG_HOVER}; }}"
-            )
+            btn.setStyleSheet(self._preset_css())
             remove_btn = QPushButton("×")
             remove_btn.setFixedSize(18, 18)
             remove_btn.setToolTip(f"Remove preset: {preset_label}")
@@ -466,10 +464,10 @@ class LabelsPanel(QWidget):
 
         for color, btn in self._color_buttons.items():
             active = ann is not None and color.lower() == ann.color.lower()
-            border = "white" if active else "transparent"
+            border = styles.TEXT_PRIMARY if active else styles.BORDER
             btn.setStyleSheet(
                 f"QPushButton {{ border-radius: 9px; border: 2px solid {border}; background: {color}; }}"
-                f"QPushButton:hover {{ border-color: white; }}"
+                f"QPushButton:hover, QPushButton:focus {{ border-color: {styles.SELECTION_OUTLINE}; }}"
             )
 
     def _commit_before_selection(self) -> None:

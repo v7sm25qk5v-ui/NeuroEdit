@@ -310,7 +310,9 @@ Save As (`_save_project_as`) uses one standard Save dialog
   propagation-window math, and orphan-mask cleanup. `main_window.py` re-exports
   these names for compatibility.
 - `ui/branding.py` — header/About identity helpers: theme-matched SVG mark
-  rasterization and bundled Space Grotesk wordmark font loading. `main_window.py`
+  rasterization and bundled Space Grotesk wordmark font loading. Also
+  `ApertureMark` (the logo as an iris that opens) and `StartupSplash`, which
+  `__main__.main()` shows while `MainWindow` imports; it never delays the window. `main_window.py`
   imports these helpers so existing compatibility imports keep working.
 - `ui/export_worker.py` — background export execution. The exporter import stays
   inside `ExportWorker.run()` so importing the main window does not load ffmpeg
@@ -323,7 +325,8 @@ Save As (`_save_project_as`) uses one standard Save dialog
   - **Background export:** nothing is modal while it runs. The user keeps editing, because the
     worker exports a snapshot. The Export button doubles as the progress pill ("Exporting 42% ·
     1 min left"); clicking it while exporting offers Cancel Export.
-  - **Success:** a status-bar `ExportToast` with Show in Finder, plus `QApplication.alert`.
+  - **Success:** an `ExportToast` card below the Export button (Review video, Show in Finder; 10 s,
+    paused while hovered), plus `QApplication.alert`. It must never take focus.
   - **Failure:** one box with Details and Try Again, which reruns the same snapshot.
   - **Report:** written to `<project folder>/Export Reports/`, never beside the MP4 (it is not
     de-identified).
@@ -361,7 +364,10 @@ Save As (`_save_project_as`) uses one standard Save dialog
   widgets at display time and can prepare the next hands-on action with
   `on_enter`; an action-selection step must not preselect the same control it
   asks the user to click.
-- `ui/styles.py` — color tokens + global QSS.
+- `ui/styles.py` — color tokens + global QSS. `set_symbol` uses macOS SF Symbols and keeps
+  the text label elsewhere; `motion_enabled` gates every UI animation.
+- `ui/audio_waveforms.py` — real peak envelopes for timeline audio blocks, decoded
+  with ffmpeg on one background thread. The exporter import stays inside the worker.
 
 ### Tool routing in `VideoGraphicsView`
 
@@ -428,7 +434,81 @@ Other PHI safeguards:
   (`exporter._frame_for_clip`) reads CFR frames forward instead of re-seeking,
   and `AudioPreview.sync` caches narration-file existence for one second instead
   of `stat`-ing every track per playback tick.
-- **Last reviewed:** 2026-11-18 (HEAD `7a2fb21`) — incremental run over
+- **Last reviewed:** 2026-12-14 (HEAD `bff04c0`). Incremental run over
+  `2517394..bff04c0`, the **NeuroEdit 1.3.0 alpha 1 + alpha 2** waves (`82717b3`,
+  `ad121b5`, plus two `[skip ci]` publication records): 22 source files,
+  +1,807/-876. First real-change run since 2026-12-02 (2026-12-03→12-11 were all
+  no-op). Deep-dived the perf-relevant changes; the wave was already multi-agent
+  reviewed and benchmarked (HANDOFF 2026-12-11/12). **Four prior open items
+  resolved** (checked off in TODO): (1) double trim-drag rewind — the precise-trim
+  rewrite dropped `_rewind_trim_drag` and restores positions once per move then
+  `ripple_after`s; (2) per-tick filmstrip key rebuild — `_filmstrip_key` is now
+  `(viewport, _static_cache_key)` and the `videos`/`redactions`/`covers` tuples are
+  built only inside the key-changed branch; (3) ~6 per-tick linear clip scans —
+  `clip_at_time` now `bisect_right`es an ordered storyline (`prepare_playback`/
+  `invalidate_playback` gate the `_ordered_playback` flag), tick 1.016→0.223 ms;
+  (4) per-export-frame static-mask re-decode — mask decode routes through the LRU
+  `ExportEngine._read_overlay_image`. **Four items still open** (untouched by this
+  range): the no-redaction `move_redactions_with_clips` sort, the per-frame
+  `annotation_label_layout` recompute (still unmemoized), the O(n²·log n)
+  clip-reorder storyline preview, and the serial restored-media startup scan.
+  **No new findings** — the new code is either carefully optimized or cold-path.
+  Line refs for the two moved open items refreshed in TODO. Four open now.
+- **Prior reviewed:** 2026-11-22 (HEAD `09a2972`). Incremental run over
+  `f9bbffe..HEAD` (the 1.2 / 1.2.1 release waves). The storyline-move +
+  import-placement rewrite is now committed verbatim from the working tree the
+  2026-11-21 pass already deep-dived, so it was not re-reviewed; its one open
+  finding (clip-reorder preview recomputes the storyline O(n) times per drag)
+  stands. The genuinely new code is the **combined playback/timeline controls
+  layout** + **timer teardown** in `RichTimelineWidget` (`ui/editor_panels.py`,
+  commits `a40e4ca`/`7447149`/`b8bc574`): shared toolbar scroll area, new
+  splitter-aware `_update_height_limit` (replaced fixed-300 px
+  `_timeline_scroll_height`), and a coalescing widget-parented `_height_timer`
+  that replaced per-signal `QTimer.singleShot(0, _update_height_limit)`.
+  Reviewed-clean: cold-path (runs on `refresh()` / debounced scrollbar
+  `rangeChanged`, not per playback tick — `_refresh_timeline_playhead` uses
+  `refresh_playhead` for playhead-only moves and only full-`refresh()` on a
+  clip/duration transition), senior-reviewed, and the coalescing timer is itself
+  the perf win. **No new findings.** The seven open items (double trim-rewind,
+  no-redaction early return, filmstrip key rebuild, per-tick scan consolidation,
+  annotation-label fit, static-mask re-decode, clip-reorder preview) stay open;
+  this range touched only storyline + layout code. Earlier passes below stand.
+  **Re-checked 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26, 2026-11-27,
+  2026-11-28, 2026-11-29, 2026-11-30, and again 2026-12-01** — `09a2972` is still
+  HEAD, `git log 09a2972..HEAD` is empty and no source files changed (only the
+  prior runs' still-uncommitted markdown edits), so all nine were no-op incremental
+  runs with nothing new to analyze; the seven open items stand.
+- **Prior reviewed:** 2026-11-21 (HEAD still `f9bbffe`); `f9bbffe..HEAD` was
+  empty, but the working tree carried the storyline-move + import-placement
+  rewrite (`models.py` +278, `ui/editor_panels.py`, `ui/main_window.py`)
+  documented in HANDOFF 2026-11-20, which the 2026-11-20 no-op run had not yet
+  deep-dived. Reviewed those new model helpers and their drag-preview/import
+  callers. Outcome: the 2026-11-13 reorder-replacement item was **resolved** by
+  the rewrite (`reorder_storyline`/`connected_to_span` move connected markers,
+  finite labels, slides and short audio with each clip); one new low-to-moderate
+  finding filed (TODO "2026-11-21 incremental run") — `_preview_clip_move`
+  recomputes `_reserved_gaps`/`storyline_slides`/`storyline_order` ≈ `2+n` times
+  per drag mouse-move (O(n²·log n) per preview). Import placement
+  (`insert_clips_at`, `_timeline_time_at_drop`) is once-per-import, not a hot
+  path — no finding.
+- **Prior reviewed:** 2026-11-19 (HEAD `f9bbffe`); re-checked 2026-11-20 — no new
+  commits since (`f9bbffe..HEAD` empty), so no-op incremental run, nothing to
+  analyze. The 2026-11-19 pass below still stands. Incremental run over
+  `7a2fb21..f9bbffe`, the v0.5.23→1.1 waves (36 source files changed in the
+  range, +3.4k/-1.1k over `src/`). New files reviewed: `annotation_label.py`
+  (shared label fit/paint, NE-033), `ui/scrub_preview.py` (NE-034 single-worker
+  latest-request decoder — clean), `project_copy.py` (Save As worker-thread
+  copy — clean), `ui/wheel_guard.py` (NE-040), `export_plan.py` (presets/bitrate/
+  estimate/`automatic_fps`). Rewritten: `exporter.py` (+813, one-pass join+mix,
+  `-progress pipe:1`, cancel-kill, pre-encode checks, `sweep_stale_export_temp`),
+  `ui/dialogs.py` (one export sheet). Two low-priority findings filed (see TODO
+  "2026-11-19 incremental run"): the NE-033 label fitter reruns its bisection
+  layout per export frame / preview tick though the result is constant per
+  annotation+source size; and `_paint_annotations` re-decodes a static mask PNG
+  from disk every export frame (pre-existing, June-6 code, not a regression). The
+  five earlier open items (2026-11-13, 2026-11-18) stay open — this wave rewrote
+  `editor_panels.py`/`main_window.py` for other reasons but did not address them.
+- **Prior reviewed (2026-11-18, `7a2fb21`):** incremental run over
   `947503b..7a2fb21` (v0.5.18–v0.5.22 waves + uncommitted working tree): 46
   committed files +5.7k/-182, plus the working-tree filmstrip-thumbnail /
   scrub-throttle change. Deep-dived the perf-relevant new code: timeline
@@ -481,12 +561,30 @@ Other PHI safeguards:
   line-count-driven, and keep a true pre-`to_dict()` undo shortcut deferred
   unless the model gains a trustworthy document revision signal.
 - **Mode:** incremental going forward. Next review should deep-dive files changed
-  after `7a2fb21` plus one hop. (Full-sweep baselines: `22085f9` 2026-06-17 and
+  after `bff04c0` plus one hop. (Full-sweep baselines: `22085f9` 2026-06-17 and
   `3e00fc0` 2026-11-12.)
 - **Out-of-scope paths:** `desktop/dist/` and any build output; `*.lock`;
   `.venv/` (symlinked into iCloud, see venv note); vendored deps; iCloud
   conflict copies (`* 2.py`, `.gitignore`d).
 - **Known false positives / intentionally not optimized:**
+  - `ui/styles.py:_chevron_icon` (NE-038) writes stepper/combo chevron SVGs to a
+    temp dir for QSS `image: url(...)`, but is guarded by `path.exists()` and
+    named by colour, so each icon is written once; theme switches re-run
+    `_build_stylesheet` but skip the writes. Not per-tick, not a finding — skip.
+  - `project_copy.py` and `ui/scrub_preview.py` are correct-by-design (worker
+    thread + local event loop; single-worker latest-request decoder). Reviewed
+    2026-11-19 with no findings — don't re-flag unless their logic changes.
+  - Storyline-move + import-placement rewrite (working tree, HANDOFF 2026-11-20)
+    reviewed 2026-11-21. The import path (`make_clip`/`make_image_clip`/
+    `insert_clips_at`, `_timeline_time_at_drop`, `_finish_media_import`) is
+    once-per-import, not a paint/playback path — no finding. The only drag-path
+    cost is the per-mouse-move storyline recompute (open TODO 2026-11-21); the
+    rest of `reorder_storyline`/`connected_to_span`/`_carry_riders` is
+    correct-by-design. Don't re-review this rewrite from scratch when it commits
+    unless its logic changes — just confirm the one open finding.
+  - `VideoClip.effective_speed` (`models.py`) runs an isinstance + two bound
+    comparisons per call and is hit several times per playback tick / export
+    frame, but the cost is negligible vs. decode/paint — not worth memoizing.
   - `AnnotationGraphicsItem.paint` (`ui/canvas.py:86+`) allocates
     `QColor`/`QPen`/`QBrush`/`QFont` from string literals per paint — idiomatic
     Qt; the overlay only repaints on annotation change or playback tick, so
@@ -517,13 +615,18 @@ Other PHI safeguards:
     shallow-copy snapshot shares nested dicts with the cached autosave dict, but
     neither is mutated in place, so the aliasing is safe. No correctness issue,
     no new finding — don't re-audit unless a new `dirty` write path is added.
-  - `TimelineCanvas.paintEvent` (`ui/editor_panels.py:354`) already caches the
-    whole static layer in a QPixmap keyed by `_static_fingerprint`, which
+  - `TimelineCanvas.paintEvent` (`ui/editor_panels.py:445`) caches the static
+    layer in a QPixmap keyed by `(bounds, _static_fingerprint(zoom))`, which
     deliberately omits `current_time`; per-tick playback only repaints the
-    playhead + snap indicator over the cached pixmap. `_annotation_lanes`,
-    `_slide_lanes`, and `_slide_lane_count` are memoized on geometry signatures.
-    This is the §44/§45 repaint-reduction work — do not re-flag timeline paint
-    as per-tick scan cost.
+    playhead + snap indicator over the cached pixmap. The NeuroEdit 1.3.0
+    visible-region cache bounds the cached pixmap to the visible viewport
+    (`STATIC_CACHE_MAX_PIXELS`) and `_static_fingerprint` builds the project-tuple
+    key each paint, but the benchmark measured the whole playhead repaint at
+    0.16 ms with 720 cuts / 1,200 annotations / 40 slides — so the per-tick
+    fingerprint build is proven cheap. `_annotation_lanes`, `_slide_lanes`, and
+    `_slide_lane_count` are memoized on geometry signatures. This is the §44/§45
+    repaint-reduction work — do not re-flag timeline paint (or the per-tick
+    `_static_fingerprint` rebuild) as per-tick scan cost.
   - `VideoGraphicsView._video_frame_changed` (`ui/canvas.py`) copies each decoded
     frame into `_last_video_frame`, but `QVideoFrame` is implicitly shared
     (ref-counted); rasterization to a QPixmap happens only in
@@ -556,6 +659,13 @@ Other PHI safeguards:
     `benchmark_export_decode.py` 5× seek-vs-sequential gap is the worst-case VFR
     cost, not the common path — do not re-flag export decode as a caching/seek
     optimization. (NE-026 also measured static composition and chose no new cache.)
+  - Annotation-label resizing (NeuroEdit 1.2.2, NE-041, `ui/canvas.py` +
+    `annotation_label.py`): the `label_width` geometry, `label_handle_points`,
+    the nearest-handle `min()` in `hit_test_handle`, and `_resize_annotation_label`
+    all run only in the Select drag gesture or when painting an already-selected
+    label's handles — user-driven, not a per-tick/export path. Reviewed clean
+    2026-12-02. Don't re-flag as paint cost. (It did not memoize
+    `annotation_label_layout`, so the open per-frame label-fit item is unaffected.)
   - `media_convert.py` (MPG→MP4 working-copy transcode) and the updater modules
     (`update_release.py`, `update_service.py`, `update_install.py`,
     `ui/update_dialog.py`, `ui/update_workflow.py`) are user-driven import/network
@@ -563,6 +673,81 @@ Other PHI safeguards:
     pass at import; the updater has no startup network check. No per-tick cost —
     out of scope for playback/paint optimization unless their logic changes.
 - **Architecture notes (high-signal):**
+  - Ordered-playback clip lookup (NeuroEdit 1.3.0, `models.py`):
+    `ProjectState.clip_at_time` `bisect_right`es `clips` by `start_time` when
+    `_ordered_playback` is True (half-open intervals; incoming clip owns a cut),
+    else falls back to a first-listed linear scan for overlapping/unordered
+    projects. `prepare_playback()` computes the flag once (called at the tick top,
+    `main_window._tick_timeline_playback`) and `invalidate_playback()` clears it on
+    any edit; the exporter sets it for a render and clears it after. `_slide_at_time`
+    stays linear (tiny n). This is why the per-tick scan item is closed.
+  - Shared source timing (NeuroEdit 1.3.0, `video_probe.py`): `probe_video(path)`
+    returns a frozen `VideoProbe` (frame_count/width/height/fps, optional
+    `video_end`); for irregular/VFR fps it reads the tail PTS via a bounded
+    `_packet_end` ffmpeg `framecrc` pass (`-sseof -0.5`, `-frames:v 512`, no decode)
+    — import/relink/export-plan only, never per-frame. `FrameReader` does the
+    per-frame decode: a CFR fast path (`cap.grab()` grab-forward for short advances,
+    skips colour conversion) that falls back to observed-PTS bracketing when a
+    POS_MSEC seek drifts. Preview (`ui/scrub_preview.py`), filmstrip
+    (`ui/timeline_thumbnails.py`), SAM (`sam_backend.py`) and export (`exporter.py`)
+    all reuse one `FrameReader` + the cheap `VideoProbe.from_capture` per source —
+    don't re-flag their decode as a probe cost.
+  - Export image caches (NeuroEdit 1.3.0, `exporter.py`): `_image_cache` (still
+    RGB buffers) and `_qt_image_cache` (overlay/mask `QImage`s) are LRUs sharing a
+    32 MiB / `_IMAGE_CACHE_ITEMS` bound each, keyed by path, cleared on teardown.
+    `_read_overlay_image` serves overlay-image and mask decodes from `_qt_image_cache`;
+    `_video_states[path]` holds one `FrameReader` per source. This closed the
+    per-frame mask-decode item.
+  - Precise trims (NeuroEdit 1.3.0, `ui/editor_panels.py`): the trim-drag branch of
+    `mouseMoveEvent` stashes `_trim_drag_origin = (clip, positions)` at press and on
+    each move calls `restore_timeline_positions(positions)` once, then
+    `_apply_trim_start`/`_apply_trim_end`, which set the new trim and `ripple_after`
+    the changed span (no self-rewind). `_rewind_trim_drag` is gone. Bracket keys and
+    the clip menu also trim to the playhead; Escape restores the pre-drag trim.
+  - Background autosave writer (NeuroEdit 1.3.0, `ui/history.py`): autosave encodes
+    (`_snapshot_payload`) and writes on a `max_workers=1` `ThreadPoolExecutor`
+    (`_autosave_writer`), guarded by `_autosave_revision` and flushed before any
+    document-replacing action. `_autosave_snapshot` still caches the pushed
+    `to_dict()` for the no-op short-circuit. The open "pre-`to_dict()` short-circuit"
+    item is unchanged.
+  - Export review player (NeuroEdit 1.3.0, `ui/export_review.py`): `ExportReviewDialog`
+    plays the finished MP4 in a standalone `QMediaPlayer`/`QVideoWidget`, independent
+    of the editable timeline; opened from the export toast or history. Guided PHI
+    review runs beside the preview and returns to skipped sections. Cold/user-driven.
+  - Clip speed (v0.5.25, NE-035/036, `models.py`): `VideoClip.speed` is source
+    seconds per timeline second (0.25×–4×, `CLIP_SPEEDS`). `effective_speed` /
+    `source_time_at` / `timeline_time_at` / `duration` map through it; trims and
+    split bounds stay in source seconds and everything else (preview, scrub,
+    filmstrip, SAM, exporter, timed redactions) maps through the rate. A project
+    with any non-1× clip writes schema 2 (`_schema_version`); normal-speed
+    projects stay schema 1. Export renders the edited rate regardless of the
+    transport speed; source audio uses pitch-preserving tempo filters.
+  - Label fitting (v0.5.24, NE-033, `annotation_label.py`): `annotation_label_layout`
+    is the single source of truth for label box/text geometry, shared by live
+    canvas (`ui/canvas.py`) and exporter (`exporter.py`). It fits the label in
+    source pixels — one centered measure, then word-wrap, then wrap-anywhere, then
+    a binary search over pixel size for oversized text — and returns a frozen
+    `LabelLayout`. Keep canvas/export paint in parity through this one function.
+    (Open TODO 2026-11-19: it is recomputed per frame though the result is static.)
+  - Live scrub preview (v0.5.24, NE-034, `ui/scrub_preview.py`): `ScrubDecoder`
+    keeps one `max_workers=1` executor for the duration of a playhead drag and
+    replaces pending work as the pointer moves (latest-request wins). The
+    `ScrubTarget.clip_key` carries the clip mapping so a late frame from another
+    split/source/edit can't be painted under this clip's overlays; forward seeks
+    within 400 ms reuse the decoder, larger/backward jumps use the keyframe index.
+    Filmstrip decoding pauses during the drag; the exact release seek uses the
+    native player.
+  - Save As copy (NeuroEdit 1.0, `project_copy.py`): plan (dedupe by destination,
+    skip up-to-date), free-space check (same-volume APFS clones not counted), then
+    a copy that clones on APFS or else copies in 8 MB chunks, copying mode+times
+    only (not `st_flags`, which fails on iCloud dataless files) and supporting
+    cancel. Runs on a worker thread behind an app-modal `QProgressDialog`
+    (`_run_save_copy` spins a local `QEventLoop`); `project.json` is written only
+    after every copy succeeds; cancel/error removes only files the save created.
+  - Wheel guard (NE-040, `ui/wheel_guard.py`): installed app-wide in
+    `__main__.main()`. Spin/combo/sliders (not scrollbars) take the wheel only
+    when focused, else the event bubbles to the parent so the panel scrolls; their
+    focus policy becomes `StrongFocus` on polish so the wheel can't focus them.
   - Narration recording (v0.5.14, `ui/audio_panel.py`) now waits for
     `QMediaRecorder` `StoppedState` before probing the *recorded file's* real
     duration (`_probe_audio_duration`, wav-header or ffmpeg), instead of using
@@ -586,6 +771,23 @@ Other PHI safeguards:
     re-stat-ing before/after to discard metadata if the file changed mid-probe.
     Thread lifecycle (started→run, finished→quit/deleteLater) is wired in
     `main_window._import_media_files`.
+  - Deferred restored-media check (NeuroEdit 1.2.2, NE-042, `main_window._start_restored_media_check`):
+    `MainWindow(defer_media=True)` and `resume_after_update(..., defer_media=True)`
+    skip the synchronous `_validate_loaded_project_media` on the construction/
+    reopen path; `__main__.main()` calls `_start_restored_media_check` *after*
+    `window.show()`. A single daemon thread probes the unique `(media_type, path)`
+    sources (preview source first via dict re-insertion), putting
+    `(source, file_signature, problem)` onto a `SimpleQueue`; a 30 ms `QTimer`
+    (`_startup_media_timer`, parented) polls, restores the playhead frame as soon
+    as the preview result lands (only if not playing/scrubbing), caches each
+    problem by `(source, *signature)` in `_media_problem_cache`/`_media_stat_cache`,
+    and calls `_report_loaded_project_media` once all sources are checked.
+    `_clip_media_problem` is now a `@staticmethod` and uses `QImage` (not
+    `QPixmap`, which needs the GUI thread) for image probes so it is thread-safe.
+    A `threading.Event` (`_startup_media_cancel`) + the project/store identity
+    check in `poll()` abort the scan when the project is replaced or the window
+    closes. Open TODO 2026-12-02: the scan probes serially — a bounded pool would
+    report completeness sooner.
   - Redaction ripple (v0.5.15, NE-010/NE-011, `models.py`): on a ripple edit
     `ProjectState.ripple_after` routes `type == "redact"` annotations through
     `_ripple_redaction` (covered footage stays covered; a redaction grows over
@@ -669,9 +871,10 @@ Other PHI safeguards:
     clips at …". `add_clip`/`add_image_clip` still append for other callers.
     `tests/test_import_placement.py`. A batch import loads one preview and creates
     one dirty/history operation; multi-video batches also share the §42 metadata progress dialog.
-  - Published baseline suite is **723 tests** (Claude-verified and tagged v0.5.18-alpha
-    macOS CI-verified on 2026-11-17: 723 passed in 102.41 s, clean exit; see HANDOFF).
-    The gate is
+  - Published baseline suite is **943 tests** (NeuroEdit 1.1 tagged-CI verified on
+    2026-11-18: 943 macOS passes, both installers built; see HANDOFF). The 1.1
+    export overhaul added 64 tests (`test_export_plan.py`,
+    `test_export_engine_pipeline.py`, `test_export_sheet.py`). The gate is
     `ruff check src tests scripts` + `python -m pytest tests/ -q`, both green at
     the last release marker. The NE-012–NE-031 wave added the export,
     undo-coalescing, caption-PHI, tutorial-safety, lifecycle, and

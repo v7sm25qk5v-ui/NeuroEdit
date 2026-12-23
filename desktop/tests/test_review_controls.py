@@ -40,11 +40,14 @@ def test_review_returns_to_skipped_sections_and_counts_only_pending_items(app): 
     seeks = []
     dialog.seek_requested.connect(seeks.append)
     dialog.skip_btn.click()
+    assert dialog.progress.value() == 0 and dialog.progress.maximum() == 3
     dialog.mark_btn.click()
     dialog.mark_btn.click()
     assert dialog._index == 0 and seeks[-1] == 0
     assert "1 left" in dialog.progress_label.text()
+    assert dialog.progress.value() == 2
     assert not dialog.result()
     dialog.mark_btn.click()
     assert dialog.result() == dialog.DialogCode.Accepted
+    assert dialog.progress.value() == 3
     assert len(dialog.progress_dict()) == 3

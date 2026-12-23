@@ -117,7 +117,7 @@ def test_extreme_finite_duration_has_bounded_geometry_and_ruler_work():
 
     painter = Painter()
     canvas._paint_ruler(painter, 80, 1e300)
-    assert 1 <= painter.ticks <= 10
+    assert 1 <= painter.ticks <= 30  # each labeled tick carries four minor ones
 
 
 @pytest.mark.parametrize("source", ["http://127.0.0.1/private", "https://example.invalid/clip", "local.mp4"])

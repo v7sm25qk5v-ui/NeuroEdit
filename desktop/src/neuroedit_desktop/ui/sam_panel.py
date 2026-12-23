@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
 
 from neuroedit_desktop.models import Annotation, ProjectState
 from neuroedit_desktop.ui import styles
+
+
 class SamPanel(QWidget):
     segment_requested = Signal()
     propagate_requested = Signal()
@@ -53,6 +55,7 @@ class SamPanel(QWidget):
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)  # indeterminate marquee
         self.progress.setTextVisible(False)
+        self.progress.setObjectName("samProgress")
         self.progress.setFixedHeight(4)
         self.progress.hide()
 
@@ -68,7 +71,9 @@ class SamPanel(QWidget):
         self.exclude_btn.setCheckable(True)
         self.include_btn.setChecked(project.sam_mode == "positive")
         self.exclude_btn.setChecked(project.sam_mode == "negative")
-        self._apply_mode_styles()
+        for button, color in ((self.include_btn, "#10b981"), (self.exclude_btn, "#ef4444")):
+            button.setProperty("role", "choice")
+            styles.set_color_key(button, color)
         self.include_btn.clicked.connect(lambda: self._set_mode("positive"))
         self.exclude_btn.clicked.connect(lambda: self._set_mode("negative"))
 
@@ -78,11 +83,12 @@ class SamPanel(QWidget):
         mode_row.addWidget(self.exclude_btn)
 
         self.point_toggle = QPushButton()
+        self.point_toggle.setProperty("role", "choice")
         self.point_toggle.setCheckable(True)
         self.point_toggle.setToolTip("When on, clicks in the video add SAM prompt points.")
         self.point_toggle.setChecked(project.sam_points_enabled)
         self.point_toggle.toggled.connect(self._points_enabled_changed)
-        self._apply_point_toggle_style()
+        self._update_point_toggle_text()
 
         self.undo_button = QPushButton("Undo Last Point")
         self.undo_button.clicked.connect(self.undo_point_requested)
@@ -212,8 +218,7 @@ class SamPanel(QWidget):
         self.point_toggle.blockSignals(True)
         self.point_toggle.setChecked(project.sam_points_enabled)
         self.point_toggle.blockSignals(False)
-        self._apply_mode_styles()
-        self._apply_point_toggle_style()
+        self._update_point_toggle_text()
         self.refresh()
 
     def set_status(self, text: str) -> None:
@@ -248,7 +253,7 @@ class SamPanel(QWidget):
                 f"{marker}  {idx}. {point.type} ({point.x * 100:.0f}%, {point.y * 100:.0f}%)"
             )
         self.undo_button.setEnabled(bool(self.project.sam_points))
-        self._apply_point_toggle_style()
+        self._update_point_toggle_text()
         self._refresh_masks()
         self._refresh_last_run()
 
@@ -370,44 +375,16 @@ class SamPanel(QWidget):
     def _set_mode(self, mode: str) -> None:
         self.include_btn.setChecked(mode == "positive")
         self.exclude_btn.setChecked(mode == "negative")
-        self._apply_mode_styles()
         self.mode_changed.emit(mode)
 
     def _points_enabled_changed(self, enabled: bool) -> None:
-        self._apply_point_toggle_style()
+        self._update_point_toggle_text()
         self.points_enabled_changed.emit(enabled)
 
-    def _apply_mode_styles(self) -> None:
-        inc_on = self.include_btn.isChecked()
-        exc_on = self.exclude_btn.isChecked()
-        self.include_btn.setStyleSheet(self._mode_css("#10b981", inc_on))
-        self.exclude_btn.setStyleSheet(self._mode_css("#ef4444", exc_on))
-
-    def _apply_point_toggle_style(self) -> None:
+    def _update_point_toggle_text(self) -> None:
         enabled = self.point_toggle.isChecked()
         self.point_toggle.setText(
             "Point Placement On"
             if enabled
             else "Point Placement Off"
-        )
-        color = styles.ACCENT_CYAN if enabled else styles.TEXT_DIM
-        bg = styles._rgba(color, 0.16 if enabled else 0.10)
-        self.point_toggle.setStyleSheet(
-            f"QPushButton {{ background: {bg}; color: {color};"
-            f" border: 1px solid {color}; border-radius: {styles.RADIUS_MD}px;"
-            f" padding: 7px 10px; font-weight: 700; }}"
-            f"QPushButton:hover {{ background: rgba(255,255,255,0.06); }}"
-        )
-
-    @staticmethod
-    def _mode_css(color: str, active: bool) -> str:
-        if active:
-            return (
-                f"QPushButton {{ background: {color}; color: white; border: 1px solid {color};"
-                f"  border-radius: {styles.RADIUS_MD}px; padding: 6px 10px; font-weight: 700; }}"
-            )
-        return (
-            f"QPushButton {{ background: transparent; color: {color}; border: 1px solid {color};"
-            f"  border-radius: {styles.RADIUS_MD}px; padding: 6px 10px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: rgba(255,255,255,0.05); }}"
         )

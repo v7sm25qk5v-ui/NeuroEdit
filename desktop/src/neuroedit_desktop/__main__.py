@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from neuroedit_desktop.ui.styles import (
     ThemeMode,
     apply_app_style,
+    resolve_theme_mode,
     save_theme_mode,
     stored_theme_mode,
     theme_preference_exists,
@@ -112,13 +113,21 @@ def main() -> int:
     if not icon.isNull():
         app.setWindowIcon(icon)
 
+    from neuroedit_desktop.ui.branding import StartupSplash
+
+    splash = StartupSplash(resolve_theme_mode(mode))
+    splash.show()
+    app.processEvents()
     from neuroedit_desktop.ui.main_window import MainWindow
 
+    splash.advance(0.4)
     window = MainWindow(defer_media=True)
+    splash.advance(0.7)
     from neuroedit_desktop.ui.update_workflow import resume_after_update
 
     resumed = resume_after_update(window, defer_media=True)
     window.show()
+    splash.finish()
     window._start_restored_media_check("Update restart" if resumed else "Autosave restore")
     _sweep_export_temp_in_background()
     return app.exec()

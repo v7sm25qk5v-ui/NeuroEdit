@@ -53,7 +53,9 @@ from neuroedit_desktop.models import (
     slide_is_inserted,
     slide_span,
 )
+from neuroedit_desktop.ui import styles
 from neuroedit_desktop.ui.audio_panel import AudioPanel as AudioPanel
+from neuroedit_desktop.ui.audio_waveforms import AudioWaveforms
 from neuroedit_desktop.ui.edit_gesture import CommitTextEdit, EditGesture
 from neuroedit_desktop.ui.styles import (
     ACCENT_AMBER,
@@ -67,9 +69,10 @@ from neuroedit_desktop.ui.styles import (
     BG_TERTIARY,
     BORDER,
     BORDER_BRIGHT,
+    ON_PRIMARY,
     PLAYHEAD,
+    PRIMARY,
     SELECTION_OUTLINE,
-    TEXT_DIM,
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -94,6 +97,12 @@ def _hex_to_rgba(color_hex: str, alpha: float) -> str:
 
 def project_has_active_audio_tracks(project: ProjectState) -> bool:
     return any(track.duration > 0 and track.volume > 0 for track in project.audio_tracks)
+
+
+def _section_label(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setProperty("role", "section")
+    return label
 
 
 class MediaExplorerPanel(QWidget):
@@ -121,14 +130,17 @@ class MediaExplorerPanel(QWidget):
         hint.setWordWrap(True)
 
         import_video = QPushButton("Add Video Files…")
-        import_video.setProperty("variant", "primary")
         import_video.setToolTip("Add videos by reference; the original files are not copied.")
         link_video_folder = QPushButton("Link Video Folder…")
         link_video_folder.setToolTip(
             "Add videos from a folder by reference; the original files stay there."
         )
         import_image = QPushButton("Import Images")
-        import_image.setProperty("variant", "cyan")
+        for button, symbol in (
+            (import_video, "plus"), (link_video_folder, "folder"), (import_image, "photo"),
+        ):
+            button.setProperty("importAction", True)
+            styles.set_symbol(button, symbol)
         import_video.clicked.connect(lambda _checked=False: self.import_videos_requested.emit())
         link_video_folder.clicked.connect(
             lambda _checked=False: self.link_video_folder_requested.emit()
@@ -142,6 +154,7 @@ class MediaExplorerPanel(QWidget):
         import_row.addWidget(import_image)
 
         self.clip_list = QListWidget()
+        self.clip_list.setObjectName("mediaClips")
         self.clip_list.itemDoubleClicked.connect(self._clip_activated)
 
         select_clip = QPushButton("Jump to Selected Clip")
@@ -154,15 +167,24 @@ class MediaExplorerPanel(QWidget):
         home_btn = QPushButton("Home")
         movies_btn = QPushButton("Movies")
         up_btn = QPushButton("Up")
+        for button in (link_video_folder, import_image, select_clip, home_btn, movies_btn, up_btn):
+            button.setProperty("role", "quietAction")
         home_btn.clicked.connect(lambda: self._set_root(Path.home()))
         movies_btn.clicked.connect(lambda: self._set_root(Path.home() / "Movies"))
         up_btn.clicked.connect(self._go_up)
 
         nav_row = QHBoxLayout()
-        nav_row.setSpacing(6)
-        nav_row.addWidget(home_btn)
-        nav_row.addWidget(movies_btn)
-        nav_row.addWidget(up_btn)
+        nav_row.setSpacing(2)
+        nav_row.addWidget(_section_label("Files"))
+        nav_row.addStretch(1)
+        for button, symbol, tip in (
+            (home_btn, "house", "Go to your home folder"),
+            (movies_btn, "film", "Go to Movies"),
+            (up_btn, "chevron.up", "Go up one folder"),
+        ):
+            button.setToolTip(tip)
+            styles.set_symbol(button, symbol, icon_only=True)
+            nav_row.addWidget(button)
 
         self.file_model = QFileSystemModel(self)
         self.file_model.setFilter(
@@ -173,6 +195,10 @@ class MediaExplorerPanel(QWidget):
         self.file_model.setRootPath(str(Path.home()))
 
         self.file_tree = QTreeView()
+        self.file_tree.setObjectName("mediaFiles")
+        self.file_tree.setFrameShape(QFrame.Shape.NoFrame)
+        self.file_tree.setMinimumHeight(150)
+        self.file_tree.setIndentation(14)
         self.file_tree.setModel(self.file_model)
         self.file_tree.setHeaderHidden(True)
         self.file_tree.setAnimated(True)
@@ -186,14 +212,11 @@ class MediaExplorerPanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addLayout(import_row)
-        section = QLabel("Timeline Media")
-        section.setProperty("role", "muted")
-        layout.addWidget(section)
+        clip_heading = _section_label("Timeline Media")
+        self._clip_section = (clip_heading, self.clip_list, select_clip)
+        layout.addWidget(clip_heading)
         layout.addWidget(self.clip_list, 1)
         layout.addWidget(select_clip)
-        files = QLabel("Files")
-        files.setProperty("role", "muted")
-        layout.addWidget(files)
         layout.addLayout(nav_row)
         layout.addWidget(self.path_label)
         layout.addWidget(self.file_tree, 2)
@@ -220,6 +243,20 @@ class MediaExplorerPanel(QWidget):
             self.clip_list.addItem(item)
             if clip.id == selected:
                 self.clip_list.setCurrentItem(item)
+        # Give the first three clips room before the list needs its own scrollbar.
+        rows = min(3, self.clip_list.count())
+        for widget in self._clip_section:
+            widget.setVisible(bool(rows))
+        if rows:
+            height = self.clip_list.sizeHintForRow(0) * rows
+            self.clip_list.setMinimumHeight(height + 2 * self.clip_list.frameWidth())
+
+    def select_current(self) -> None:
+        """Highlight the clip under the playhead without rebuilding the list."""
+        for row in range(self.clip_list.count()):
+            if self.clip_list.item(row).data(Qt.ItemDataRole.UserRole) == self.project.active_clip_id:
+                self.clip_list.setCurrentRow(row)
+                return
 
     def _selected_clip_id(self) -> str | None:
         item = self.clip_list.currentItem()
@@ -285,6 +322,7 @@ class TimelineCanvas(QWidget):
     MARKER_HIT_PX = 12
     SNAP_PX = 8.0
     INSERT_ICON_W = 26.0
+    BLOCK_RADIUS = 6
 
     # Bound the visible layer in physical pixels, including on Retina displays.
     STATIC_CACHE_MAX_PIXELS = 4_000_000
@@ -334,6 +372,9 @@ class TimelineCanvas(QWidget):
         self._static_cache_key: tuple | None = None
         self._thumbnails = TimelineThumbnails(self)
         self._thumbnails.changed.connect(self._refresh_filmstrip)
+        self._waveforms = AudioWaveforms(self)
+        self._waveforms.changed.connect(self._refresh_waveforms)
+        self._waveforms.set_tracks(project.audio_tracks)
         self._filmstrip_key: tuple | None = None
         self._filmstrip_tiles: list[tuple[ThumbnailKey, QRectF]] = []
         self._snap_indicator_time: float | None = None
@@ -401,6 +442,7 @@ class TimelineCanvas(QWidget):
     def set_project(self, project: ProjectState) -> None:
         if project is not self.project:
             self._thumbnails.clear()
+            self._waveforms.clear()
             self._filmstrip_key = None
             self._stop_scrub()
             self._drag = None
@@ -409,6 +451,7 @@ class TimelineCanvas(QWidget):
             self._slide_drag_origin = None
             self._clear_clip_move()
         self.project = project
+        self._waveforms.set_tracks(project.audio_tracks)
         self._prune_selection()
         self._static_cache_key = None
         self.refresh_geometry()
@@ -426,7 +469,8 @@ class TimelineCanvas(QWidget):
         width = int(min(16777215, self.LABEL_W + end_time * max(1.0, self.project.zoom) + 1))
         height = self.RULER_H + sum(self._track_heights())
         self.setMinimumSize(max(width, self.LABEL_W + 1), height)
-        self.resize(max(width, self.LABEL_W + 1), height)
+        if self.scroll_area is None:
+            self.resize(self.minimumSize())
 
     def _prune_selection(self) -> None:
         if self.selected_item is None:
@@ -507,7 +551,7 @@ class TimelineCanvas(QWidget):
                 for s in p.slides
             ),
             tuple(
-                (a.id, a.frame_time, a.ann_duration, a.label, a.type, a.visible)
+                (a.id, a.frame_time, a.ann_duration, a.label, a.type, a.visible, a.color)
                 for a in p.annotations
             ),
             tuple((m.id, m.time, m.label, m.color) for m in p.markers),
@@ -552,14 +596,22 @@ class TimelineCanvas(QWidget):
         step = 1 if zoom >= 150 else 5 if zoom >= 60 else 10 if zoom >= 30 else 30
         painter.setFont(self.font())
         bounds = painter.clipBoundingRect()
-        first = max(0, math.floor((bounds.left() - self.LABEL_W - 22) / zoom / step) * step)
-        last = min(end_time, (bounds.right() - self.LABEL_W + 22) / zoom)
+        first = max(0, math.floor((bounds.left() - self.LABEL_W - 65) / zoom / step) * step)
+        last = min(end_time, bounds.right() / zoom)
         for tick in range(first, max(first, math.ceil(last / step) * step) + step, step):
             x = self.LABEL_W + tick * zoom
             painter.setPen(QPen(QColor(BORDER_BRIGHT), 1))
-            painter.drawLine(QPointF(x, 0), QPointF(x, 12))
-            painter.setPen(QColor(TEXT_DIM))
-            painter.drawText(QRectF(x - 22, 13, 44, 14), Qt.AlignmentFlag.AlignCenter, fmt_time(tick))
+            painter.drawLine(QPointF(x, self.RULER_H - 14), QPointF(x, self.RULER_H))
+            if step * zoom >= 40:
+                for part in range(1, 5):
+                    minor = x + part * step * zoom / 5
+                    painter.drawLine(QPointF(minor, self.RULER_H - 5), QPointF(minor, self.RULER_H))
+            painter.setPen(QColor(TEXT_MUTED))
+            # Every tick is a whole second, so the tenths would only add noise.
+            painter.drawText(
+                QRectF(x + 5, self.RULER_H - 20, 60, 14), Qt.AlignmentFlag.AlignVCenter,
+                fmt_time(tick).removesuffix(".0"),
+            )
 
     def _paint_tracks(self, painter: QPainter, zoom: float) -> None:
         heights = self._track_heights()
@@ -572,8 +624,9 @@ class TimelineCanvas(QWidget):
             )
             painter.setPen(QPen(QColor(BORDER), 1))
             painter.drawLine(0, y + track_h, self.width(), y + track_h)
-            painter.setPen(QColor(color))
-            painter.drawText(QRectF(10, y, self.LABEL_W - 18, track_h), Qt.AlignmentFlag.AlignVCenter, label)
+            painter.fillRect(QRectF(10, y + track_h / 2 - 6, 3, 12), QColor(color))
+            painter.setPen(QColor(TEXT_SECONDARY))
+            painter.drawText(QRectF(20, y, self.LABEL_W - 24, track_h), Qt.AlignmentFlag.AlignVCenter, label)
 
         self._paint_video_blocks(painter, zoom)
         self._paint_slides_on_video_row(painter, zoom)
@@ -654,6 +707,7 @@ class TimelineCanvas(QWidget):
         selected: bool = False,
         hovered: bool = False,
         label_rect: QRectF | None = None,
+        ink: str | None = None,
     ) -> None:
         fill = QColor(color)
         if selected:
@@ -663,14 +717,16 @@ class TimelineCanvas(QWidget):
             fill = fill.lighter(108)
             fill_alpha += 14
         fill.setAlpha(fill_alpha)
-        painter.setPen(QPen(QColor(color), 1.3))
+        edge = QColor(color)
+        edge.setAlpha(255 if hovered else 170)
+        painter.setPen(QPen(edge, 1))
         painter.setBrush(fill)
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.drawRoundedRect(rect, self.BLOCK_RADIUS, self.BLOCK_RADIUS)
         if selected:
             painter.setPen(QPen(QColor(SELECTION_OUTLINE), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect, 8, 8)
-        painter.setPen(QColor(TEXT_PRIMARY))
+            painter.drawRoundedRect(rect, self.BLOCK_RADIUS, self.BLOCK_RADIUS)
+        painter.setPen(QColor(ink or TEXT_PRIMARY))
         text_rect = rect.adjusted(8, 0, -8, 0) if label_rect is None else label_rect
         if text_rect.width() > 0:
             text = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(text_rect.width()))
@@ -714,7 +770,7 @@ class TimelineCanvas(QWidget):
             painter.setBrush(glow_color)
             painter.drawRoundedRect(glow, 11, 11)
         color = ACCENT_CYAN if dragging else TIMELINE_VIDEO
-        fill_alpha = 110 if dragging else 70 if active else 46
+        fill_alpha = 110 if dragging else 80 if active else 46
         selected = self.selected_item == ("clip", clip.id)
         hovered = self._hover_item == ("clip", clip.id)
         max_clip_s, _guidance = recommended_continuous_clip_seconds(self.project)
@@ -731,34 +787,52 @@ class TimelineCanvas(QWidget):
         speed = clip.effective_speed
         title = f"{clip.name} · {speed:g}×" if speed != 1.0 else clip.name
         self._paint_block(
-            painter, rect, title, color, fill_alpha,
+            painter, rect, "" if active else title, color, fill_alpha,
             selected=selected, hovered=hovered,
             label_rect=label_rect,
         )
+        if active:
+            # The current clip gets a solid title bar and frame, so it reads at
+            # a glance in both themes and at every zoom level.
+            painter.save()
+            painter.setClipRect(QRectF(rect.left(), rect.top(), rect.width(), 19),
+                                Qt.ClipOperation.IntersectClip)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(PRIMARY))
+            painter.drawRoundedRect(rect, self.BLOCK_RADIUS, self.BLOCK_RADIUS)
+            painter.restore()
+            title_rect = label_rect or QRectF(rect.left() + 8, rect.top(), rect.width() - 16, 19)
+            if title_rect.width() > 0:
+                painter.setPen(QColor(ON_PRIMARY))
+                painter.drawText(title_rect, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
+                    title, Qt.TextElideMode.ElideRight, int(title_rect.width())))
+            painter.setPen(QPen(QColor(SELECTION_OUTLINE if selected else PRIMARY), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect, self.BLOCK_RADIUS, self.BLOCK_RADIUS)
         if over_guidance:
             painter.setPen(QPen(QColor(ACCENT_RED), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 8, 8)
+            painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), self.BLOCK_RADIUS, self.BLOCK_RADIUS)
         if show_warning:
+            badge = QRectF(rect.right() - 12 - warning_width, rect.top() + 3, warning_width + 8, 14)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(BG_CARD))
+            painter.drawRoundedRect(badge, 4, 4)
             painter.setPen(QColor(ACCENT_RED))
-            painter.drawText(
-                QRectF(rect.right() - 8 - warning_width, rect.top(), warning_width, 19),
-                Qt.AlignmentFlag.AlignVCenter,
-                warning,
-            )
-        # Trim-handle accents at left and right edges.
-        handle_color = QColor("#ffffff")
-        handle_color.setAlpha(190 if dragging else 140)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, warning)
+        # Slim trim grips, stronger on the clip under the pointer.
+        grip = QColor(TEXT_PRIMARY)
+        grip.setAlpha(230 if hovered or dragging else 80)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(handle_color)
-        h = self.HANDLE_PX + (2 if dragging else 0)
-        if rect.width() > h * 3:
-            painter.drawRect(QRectF(rect.left(), rect.top() + 4, h, rect.height() - 8))
-            painter.drawRect(QRectF(rect.right() - h, rect.top() + 4, h, rect.height() - 8))
-        if active or dragging:
-            painter.setPen(QPen(QColor("#ffffff"), 2 if dragging else 1))
+        painter.setBrush(grip)
+        if rect.width() > self.HANDLE_PX * 3:
+            middle = rect.top() + 19 + (rect.height() - 19) / 2
+            for x in (rect.left() + 3, rect.right() - 5):
+                painter.drawRoundedRect(QRectF(x, middle - 7, 2, 14), 1, 1)
+        if dragging:
+            painter.setPen(QPen(QColor(ACCENT_CYAN), 2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 8, 8)
+            painter.drawRoundedRect(rect, self.BLOCK_RADIUS, self.BLOCK_RADIUS)
 
     def _filmstrip_band(self) -> QRect:
         return QRect(self.LABEL_W, self.RULER_H + 25, max(0, self.width() - self.LABEL_W),
@@ -864,6 +938,10 @@ class TimelineCanvas(QWidget):
                     return tiles
         return tiles
 
+    def _refresh_waveforms(self) -> None:
+        self._static_cache_key = None
+        self.update(self.visibleRegion())
+
     def _paint_audio_blocks(self, painter: QPainter, zoom: float) -> None:
         for track in self.project.audio_tracks:
             rect = self._block_rect(track.start_time, max(0.25, track.duration), 1, zoom)
@@ -872,16 +950,9 @@ class TimelineCanvas(QWidget):
             self._paint_block(
                 painter, rect, track.name, TIMELINE_AUDIO, 42,
                 selected=selected, hovered=hovered,
+                label_rect=rect.adjusted(8, 1, -8, -13),
             )
-            painter.setPen(QPen(QColor(TIMELINE_AUDIO), 1))
-            bars = max(6, min(42, int(rect.width() / 8)))
-            for idx in range(bars):
-                x = rect.left() + 8 + idx * 7
-                bar_h = 6 + (idx % 5) * 3
-                painter.drawLine(
-                    QPointF(x, rect.center().y() - bar_h / 2),
-                    QPointF(x, rect.center().y() + bar_h / 2),
-                )
+            self._waveforms.paint(painter, track, rect, TIMELINE_AUDIO)
 
     def _paint_slide_blocks(self, painter: QPainter, zoom: float) -> None:
         for slide in self.project.slides:
@@ -1030,7 +1101,12 @@ class TimelineCanvas(QWidget):
                 painter, rect, f"{name} · {suffix}",
                 ACCENT_EMERALD if annotation.visible else TEXT_MUTED, 36,
                 selected=selected, hovered=hovered,
+                label_rect=rect.adjusted(22, 0, -8, 0),
             )
+            # The label's own drawing color, so the block matches the video.
+            painter.setPen(QPen(QColor(BORDER_BRIGHT), 1))
+            painter.setBrush(QColor(annotation.color))
+            painter.drawEllipse(QPointF(rect.left() + 13, rect.center().y()), 4, 4)
 
     def _paint_markers(self, painter: QPainter, zoom: float) -> None:
         y_top = self._track_y(4)
@@ -1052,15 +1128,22 @@ class TimelineCanvas(QWidget):
                 QPointF(x + 12, y_top + 10),
                 QPointF(x, y_top + 15),
             ])
-            painter.setPen(color)
-            painter.drawText(QRectF(x + 5, y_top + 14, 150, 18), marker.label)
+            painter.setPen(QColor(TEXT_PRIMARY))
+            painter.drawText(QRectF(x + 17, y_top + 1, 150, 18), Qt.AlignmentFlag.AlignVCenter, marker.label)
 
     def _paint_playhead(self, painter: QPainter, zoom: float) -> None:
         x = self.LABEL_W + self.project.current_time * zoom
-        painter.setPen(QPen(QColor(PLAYHEAD), 2))
-        painter.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(PLAYHEAD), 1.5))
+        painter.drawLine(QPointF(x, 8), QPointF(x, self.height()))
+        head = QPen(QColor(PLAYHEAD), 2)
+        head.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(head)
         painter.setBrush(QColor(PLAYHEAD))
-        painter.drawEllipse(QPointF(x, 4), 5, 5)
+        painter.drawPolygon([QPointF(x - 4.5, 2), QPointF(x + 4.5, 2), QPointF(x + 4.5, 8),
+                             QPointF(x, 13), QPointF(x - 4.5, 8)])
+        painter.restore()
 
     def _stop_scrub(self, *, cancelled: bool = True) -> None:
         self._scrub_timer.stop()
@@ -1825,7 +1908,6 @@ class TrashDropTarget(QPushButton):
         self.setFixedSize(self.SIZE, self.SIZE)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setText("🗑")
         self.setToolTip(
             "Delete the selected timeline item.\n"
             "Tip: drag a clip onto this and release to remove it."
@@ -1835,6 +1917,14 @@ class TrashDropTarget(QPushButton):
         self._glow.setOffset(0, 0)
         self.setGraphicsEffect(self._glow)
         self.hide()
+        self.setAccessibleName("Delete the selected timeline item")
+        self.restyle()
+
+    def restyle(self) -> None:
+        """Use the current theme's colors."""
+        self.setText("🗑")
+        styles.set_symbol(self, "trash", icon_only=True, color=ACCENT_RED)
+        self.setIconSize(QSize(20, 20))
         self._apply_style()
 
     def set_armed(self, armed: bool) -> None:
@@ -1846,19 +1936,19 @@ class TrashDropTarget(QPushButton):
     def _apply_style(self) -> None:
         radius = self.SIZE // 2
         if self._armed:
-            background = ACCENT_RED
-            border = "#ffffff"
+            background = _hex_to_rgba(ACCENT_RED, 0.30)
+            border = ACCENT_RED
             self._glow.setColor(QColor(ACCENT_RED))
             self._glow.setBlurRadius(28)
         else:
-            background = _hex_to_rgba(ACCENT_RED, 0.18)
-            border = ACCENT_RED
+            background = BG_CARD
+            border = _hex_to_rgba(ACCENT_RED, 0.55)
             self._glow.setColor(QColor(0, 0, 0, 130))
             self._glow.setBlurRadius(10)
         self.setStyleSheet(
             f"QPushButton {{ background: {background}; border: 2px solid {border};"
-            f" border-radius: {radius}px; color: #ffffff; font-size: 20px; }}"
-            f"QPushButton:hover {{ background: {ACCENT_RED}; border-color: #ffffff; }}"
+            f" border-radius: {radius}px; padding: 0; color: {ACCENT_RED}; font-size: 20px; }}"
+            f"QPushButton:hover {{ border-color: {ACCENT_RED}; }}"
         )
 
 
@@ -1892,7 +1982,7 @@ class RichTimelineWidget(QWidget):
         self.setObjectName("timeline")
         self.project = project
         self.time_label = QLabel("0:00.0")
-        self.time_label.setProperty("role", "muted")
+        self.time_label.setProperty("role", "timecode")
 
         zoom_in = QPushButton("+")
         zoom_out = QPushButton("-")
@@ -1904,6 +1994,7 @@ class RichTimelineWidget(QWidget):
         self.fit_btn = QPushButton("Fit")
         self.fit_btn.setToolTip("Zoom so the whole timeline fits (Shift+Z). Press again to go back.")
         self.snap_btn = QPushButton("Snap")
+        self.snap_btn.setProperty("role", "panelTab")
         self.snap_btn.setCheckable(True)
         self.snap_btn.setChecked(True)
         self.snap_btn.setToolTip(
@@ -1914,8 +2005,15 @@ class RichTimelineWidget(QWidget):
         self.marker_btn = QPushButton("Mark")
         self.cut_btn = QPushButton("Split Clip")
         self.cut_btn.setToolTip("Split the clip at the playhead (Command-B on macOS).")
-        self.marker_btn.setProperty("variant", "amber")
-        self.cut_btn.setProperty("variant", "cyan")
+        for button in (self.fit_btn, self.marker_btn, self.cut_btn, zoom_in, zoom_out):
+            button.setProperty("role", "quietAction")
+        for button, symbol, tip in (
+            (zoom_out, "minus.magnifyingglass", "Zoom out"), (zoom_in, "plus.magnifyingglass", "Zoom in"),
+        ):
+            button.setToolTip(tip)
+            styles.set_symbol(button, symbol, icon_only=True)
+        styles.set_symbol(self.marker_btn, "flag")
+        styles.set_symbol(self.cut_btn, "scissors")
 
         # Active-clip transition spinners.
         self.fade_in_input = QDoubleSpinBox()
@@ -1949,6 +2047,7 @@ class RichTimelineWidget(QWidget):
         self.cut_btn.clicked.connect(self._cut_active_clip)
 
         toolbar_widget = QWidget()
+        toolbar_widget.setObjectName("timelineToolbar")
         toolbar = QHBoxLayout(toolbar_widget)
         toolbar.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         toolbar.setContentsMargins(10, 6, 10, 6)
@@ -1960,6 +2059,8 @@ class RichTimelineWidget(QWidget):
         toolbar.addSpacing(8)
         zoom_label = QLabel("Zoom")
         zoom_label.setProperty("role", "muted")
+        # The magnifier symbols say it already; keep the word beside plain + and -.
+        zoom_label.setVisible(bool(zoom_in.text()))
         toolbar.addWidget(zoom_label)
         toolbar.addWidget(zoom_out)
         toolbar.addWidget(self.zoom_slider, 1)
@@ -1967,11 +2068,8 @@ class RichTimelineWidget(QWidget):
         toolbar.addWidget(self.fit_btn)
         toolbar.addWidget(self.snap_btn)
         sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.VLine)
-        sep.setFrameShadow(QFrame.Shadow.Plain)
-        sep.setFixedWidth(1)
-        sep.setFixedHeight(22)
-        sep.setStyleSheet(f"background: {BORDER_BRIGHT};")
+        sep.setFixedSize(1, 18)
+        sep.setProperty("role", "headerDivider")
         toolbar.addSpacing(8)
         toolbar.addWidget(sep)
         toolbar.addSpacing(8)
@@ -2018,9 +2116,11 @@ class RichTimelineWidget(QWidget):
 
         self.scroll = TimelineScrollArea()
         self.canvas.scroll_area = self.scroll
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setToolTip("Scroll to move through time. Shift-scroll to reach stacked label rows.")
         self.scroll.setWidget(self.canvas)
-        self.scroll.setWidgetResizable(False)
+        # Fill the viewport even when the project fits in a fraction of its width.
+        self.scroll.setWidgetResizable(True)
         self.scroll.horizontalScrollBar().valueChanged.connect(self._scroll_changed)
         self.scroll.verticalScrollBar().valueChanged.connect(self.canvas._on_filmstrip_vertical_scroll)
 
@@ -2518,9 +2618,9 @@ class SlideEditorPanel(QWidget):
         layout.addWidget(self.list_widget, 1)
         layout.addWidget(self.preview)
         layout.addLayout(form)
-        layout.addWidget(QLabel("Background"))
+        layout.addWidget(_section_label("Background"))
         layout.addLayout(bg_row)
-        layout.addWidget(QLabel("Text Color"))
+        layout.addWidget(_section_label("Text Color"))
         layout.addLayout(text_row)
         layout.addLayout(actions)
         self.refresh()
@@ -3142,11 +3242,11 @@ class TipsPanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(intro)
         layout.addLayout(form)
-        layout.addWidget(QLabel("Storyboard"))
+        layout.addWidget(_section_label("Storyboard"))
         layout.addLayout(storyboard_layout)
-        layout.addWidget(QLabel("Privacy / Distribution"))
+        layout.addWidget(_section_label("Privacy / Distribution"))
         layout.addLayout(privacy_layout)
-        layout.addWidget(QLabel("Guidance / Preflight"))
+        layout.addWidget(_section_label("Guidance / Preflight"))
         layout.addWidget(self.guidance)
         self.refresh()
 

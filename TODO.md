@@ -309,7 +309,7 @@ by the optimization automation; they are not duplicated into P4.5.
 
 ### New findings — 2026-11-13 incremental run (ripple overlay fix `e1b0839`)
 
-- [ ] **Trim-drag rewind runs twice per mouse move (redundant work).**
+- [x] **Trim-drag rewind runs twice per mouse move (redundant work).**
   In `TimelineCanvas.mouseMoveEvent` the trim-handle branch calls
   `self._rewind_trim_drag(clip)` (`ui/editor_panels.py:819`) immediately before
   `_apply_trim_start` / `_apply_trim_end`, and each of those methods rewinds
@@ -320,7 +320,15 @@ by the optimization automation; they are not duplicated into P4.5.
   instead of once. Drop the explicit call at `:819` (the apply methods already
   self-rewind) to halve the per-move restore cost. Low risk, low-to-moderate
   payoff (only during an active drag, small n today). Affected:
-  `ui/editor_panels.py`.
+  `ui/editor_panels.py`. **Resolved by the precise-trim rewrite (NeuroEdit 1.3.0
+  alpha 2, `ad121b5`).** `_rewind_trim_drag` is gone; `mouseMoveEvent`'s
+  trim branch now captures `_trim_drag_origin = (clip, positions)` once at press
+  and calls `restore_timeline_positions(positions)` exactly once per move
+  (`ui/editor_panels.py:1181-1189`) before the rewritten `_apply_trim_start` /
+  `_apply_trim_end`, which no longer self-rewind — they set the new trim and
+  `ripple_after` the changed span. Restore now runs once per move. Verified
+  2026-12-14. Benchmark: median trim-move CPU with 720 extra markers fell
+  3.684→2.085 ms (HANDOFF 2026-12-12).
 
 - [x] **Clip reorder re-places only redactions, not other annotations/markers
   (possible functionality gap — confirm intent).** `_commit_clip_move`
@@ -378,7 +386,7 @@ thumbnails + scrub throttling. Most of this code was multi-agent reviewed and
 self-benchmarked per the release records; the findings below are the residual
 items.
 
-- [ ] **Filmstrip key tuples are rebuilt on every playhead repaint (per-tick
+- [x] **Filmstrip key tuples are rebuilt on every playhead repaint (per-tick
   allocation on the hot path).** `TimelineCanvas._paint_filmstrip`
   (`ui/editor_panels.py`) runs whenever the paint rect intersects the filmstrip
   band. During playback `RichTimelineWidget.refresh_playhead` invalidates a
@@ -392,9 +400,16 @@ items.
   narrow playhead strip and `_filmstrip_key` is already set, or memoize the
   project-derived tuples on a document fingerprint like `_static_fingerprint`.
   Low risk; payoff grows with clip/annotation count. Affected:
-  `ui/editor_panels.py`.
+  `ui/editor_panels.py`. **Resolved by the timeline visible-region cache
+  (NeuroEdit 1.3.0 alpha 1, `82717b3`).** `_filmstrip_key` is now
+  `(viewport, self._static_cache_key)` (`ui/editor_panels.py:793`), and the
+  `videos` / `redactions` / `covers` comprehensions are built **inside** the
+  `if self._static_cache_key is None or key != self._filmstrip_key:` block
+  (`:794-808`), so a playhead-only repaint (unchanged viewport + fingerprint)
+  compares the cheap key and skips the rebuild entirely. The document-derived
+  tuples are no longer allocated per tick. Verified 2026-12-14.
 
-- [ ] **Playback tick now performs ~6 linear clip/slide scans per frame.**
+- [x] **Playback tick now performs ~6 linear clip/slide scans per frame.**
   `_tick_timeline_playback` (`ui/main_window.py:2555`) already calls
   `_clip_at_time` / `_slide_at_time` four times (active, active_slide,
   next_active, next_slide); the v0.5.22 cue path adds `_maybe_cue_next_clip` →
@@ -404,6 +419,204 @@ items.
   if projects grow, compute the active clip/slide once per tick and thread the
   result (and `now`) into `_next_cut_clip` instead of re-scanning. Watch item;
   only act if a large-project profile shows it. Affected: `ui/main_window.py`.
+  **Resolved by binary-search clip lookup (NeuroEdit 1.3.0 alpha 2, `ad121b5`).**
+  `ProjectState.clip_at_time` (`models.py:391`) now uses `bisect_right` on
+  `clips` keyed by `start_time` when the storyline is ordered. `prepare_playback`
+  (`models.py:381`) checks the order once per edit (set at tick top,
+  `ui/main_window.py:3149`) and `invalidate_playback` clears it on any edit
+  (`models.py:388`), so every per-tick `_clip_at_time` is O(log n); the
+  overlapping/unordered fallback keeps first-listed precedence. `_slide_at_time`
+  stays a linear scan (tiny n, accepted per CLAUDE.md). Benchmark: steady
+  playback tick 1.016→0.223 ms, pre-cut tick 1.191→0.230 ms with 720 cuts/1,200
+  labels/40 slides (HANDOFF 2026-12-12). Verified 2026-12-14.
+
+### 2026-11-19 incremental run (`7a2fb21..f9bbffe`, v0.5.23–1.1 waves)
+
+Reviewed the v0.5.23→1.1 waves: live scrub previews + label fitting (NE-033/034),
+clip speed effects (NE-035/036), style refresh + wheel guard (NE-037–040), the
+Save As rebuild (`project_copy.py`), and the export overhaul (`export_plan.py`,
+rebuilt `exporter.py`, one-sheet `ui/dialogs.py`). New files `scrub_preview.py`
+(single-worker latest-request decoder — clean), `wheel_guard.py`, and
+`project_copy.py` (worker-thread copy — clean) had no findings. The chevron-SVG
+writer (`ui/styles.py:_chevron_icon`) is `path.exists()`-guarded, so theme
+switches don't rewrite it — not a finding. Clip-speed mapping
+(`VideoClip.effective_speed`/`source_time_at`/`timeline_time_at`) is a couple of
+comparisons per call — negligible. The five items above (2026-11-13, 2026-11-18)
+remain open; this wave rewrote `editor_panels.py`/`main_window.py` for other
+reasons but did not address the double trim-rewind, the reorder-replacement scope
+question, the no-redaction early return, the filmstrip key rebuild, or the
+per-tick scan consolidation.
+
+- [ ] **Annotation label fit layout is recomputed on every paint/export frame
+  (NE-033, new this wave).** `annotation_label_layout` (`annotation_label.py:27`)
+  runs a font-fitting pass — `QFontMetricsF.boundingRect` measurements plus a
+  binary search over pixel sizes for oversized text — on every call, but its
+  result depends only on the annotation's `label`/`font_size`/`show_label`/
+  `geometry` and the source `width`/`height`, all constant across the frames of a
+  clip. `paint_annotation_label` calls it per rendered frame in the exporter
+  (`exporter.py:1433`, `_paint_annotations` → `paint_annotation_label`, once per
+  visible labeled annotation per frame) and per playback tick in the live canvas
+  (`ui/canvas.py:276`); a selected text annotation also recomputes it 2–3×
+  within a single paint (paint at `:276`, then `selection_bounds` at `:339` and
+  `attached_label_rect` at `:483`). (Line numbers re-confirmed 2026-12-14 at
+  `bff04c0`; the 1.3.0 wave did not memoize `annotation_label_layout`, so this
+  stands.) The pre-NE-033 inline label draw did not bisect, so the
+  per-frame cost grew with the shared fitter. Measured p95 stayed inside the
+  10 ms frame budget (HANDOFF 2026-11-18, "every frame through the Python label
+  renderer" → 11.2 ms), so this is low priority, but the work is redundant: cache
+  the frozen `LabelLayout` keyed by `(ann.id, label, font_size, show_label,
+  geometry-tuple, width, height)` so a static label lays out once per clip instead
+  of per frame. Affected: `annotation_label.py`, `exporter.py`, `ui/canvas.py`.
+
+- [x] **Static mask PNGs are re-decoded from disk on every export frame
+  (pre-existing; surfaced reviewing the rewritten `exporter.py`).** In
+  `_paint_annotations` (`exporter.py:1348`) a `mask`/`tracked-mask` annotation
+  does `QImage(mask_path)` per rendered frame. For a static `mask`,
+  `Annotation.mask_path_at` (`models.py`) always returns the same `mask_path`, and
+  for a `tracked-mask` it returns the current keyframe's path, which is constant
+  between sparse keyframes — so the identical PNG is read and decoded from disk on
+  every frame of the masked segment (e.g. ~1800 re-decodes over a 60 s clip at
+  30 fps). This block predates the review window (unchanged since the June 6
+  initial commit `85e6498`), so it is not a regression and was not touched by the
+  export rewrite, but it is genuine redundant per-frame I/O in the export hot
+  path and has no recorded intentional-skip rationale. Fix: memoize the decoded
+  mask `QImage` by path (a small last-N cache) in the exporter. Low-to-moderate
+  priority; export is encoder-bound (~190 fps VideoToolbox) so the payoff shows
+  only on mask-heavy exports. Affected: `exporter.py`. **Resolved by the export
+  image-cache rebuild (NeuroEdit 1.3.0 alpha 1, `82717b3`).** Mask decode now
+  routes through `ExportEngine._read_overlay_image` (`exporter.py:1229`, called
+  at `:1408`), which keeps an LRU `_qt_image_cache` (shares the 32 MiB /
+  `_IMAGE_CACHE_ITEMS` bound with the still cache), so a static `mask` or a
+  tracked-mask keyframe PNG is decoded once per path and reused across frames.
+  The cache is cleared on teardown (`:466`). Measured: 12 full-HD stills retained
+  29.7 MiB at peak (down from 71.2 MiB), revisited frames byte-identical (HANDOFF
+  2026-12-11). Verified 2026-12-14.
+
+### 2026-11-21 incremental run (working tree: storyline moves + import placement)
+
+`HEAD` is still `f9bbffe` (no new commits), but the working tree now carries the
+storyline-move and import-placement rewrite documented in HANDOFF 2026-11-20
+(`models.py` +278, `ui/editor_panels.py`, `ui/main_window.py`), which the prior
+no-op run had not deep-dived. Reviewed the new model helpers (`storyline_order`,
+`storyline_slides`, `_reserved_gaps`, `storyline_insert_index`,
+`connected_to_span`, `storyline_move_preview`, `_plan_storyline_move`,
+`reorder_storyline`, `_carry_riders`, `make_clip`/`make_image_clip`/
+`insert_clips_at`) and their drag-preview/import callers. This rewrite resolved
+the 2026-11-13 reorder-replacement item above. The import path
+(`insert_clips_at`, `_timeline_time_at_drop`, `_finish_media_import`) runs once
+per import — not a hot path, no findings. One perf finding on the drag hot path:
+
+- [ ] **Clip-reorder preview recomputes the storyline (`_reserved_gaps` →
+  `storyline_slides` → `storyline_order`) O(n) times per drag mouse-move.**
+  `TimelineCanvas._preview_clip_move` (`ui/editor_panels.py:1181`) fires from
+  `mouseMoveEvent` on every pointer move during a clip drag and calls
+  `storyline_insert_index` *and* `storyline_move_preview`. Each independently
+  rebuilds `storyline_order()` (→ `storyline_slides()` → `_reserved_gaps()`,
+  which sorts all clips, sorts all full-frame slides, and runs a nested
+  gap-coverage loop), so the ordering is computed at least twice per move. Worse,
+  inside `_plan_storyline_move` every shifted item's `connected_to_span` call
+  recomputes `anchored = {id(s) for s in self.storyline_slides()}`
+  (`models.py:645`), i.e. `_reserved_gaps` runs once more per shifted item — and
+  a full reorder shifts ~n items, so `_reserved_gaps` runs ≈ `2 + n` times per
+  mouse-move: O(n²·log n) per preview, continuously during the drag. The set of
+  storyline slides / reserved gaps is constant for the duration of one preview.
+  Fix: compute `storyline_order()` / the storyline-slide id set once per
+  `_preview_clip_move` (or per `_plan_storyline_move`) and thread it into
+  `storyline_insert_index` and `connected_to_span` instead of recomputing.
+  Low risk, active-drag-only; small n today (a few dozen clips), so low-to-
+  moderate priority — same class as the open filmstrip-key-rebuild and
+  double-trim-rewind items. Affected: `models.py`, `ui/editor_panels.py`.
+
+### 2026-11-22 incremental run (`f9bbffe..HEAD` = `09a2972`, combined-controls layout + timer teardown)
+
+The storyline/import rewrite reviewed on 2026-11-21 (working tree) is now
+committed verbatim in this range, so it was not re-reviewed. The genuinely new
+code is the **combined playback/timeline controls layout** and the **timer
+teardown** (`a40e4ca`, `7447149`, `b8bc574`) in `RichTimelineWidget`
+(`ui/editor_panels.py`): the shared toolbar scroll area (`setWidgetResizable`
++ dynamic fixed height), the new `_update_height_limit` (splitter-aware pane
+fit, replacing the fixed 300 px `_timeline_scroll_height`), and a coalescing
+single-shot `_height_timer` parented to the widget that replaced the per-signal
+`QTimer.singleShot(0, ...)`. Reviewed for hot-path cost: `_update_height_limit`
+runs on `refresh()` and debounced on scrollbar `rangeChanged`; the per-frame
+playback path uses `refresh_playhead` and only calls the full `refresh()` on a
+clip/duration transition (`main_window.py:_refresh_timeline_playhead`), so it is
+cold-path, not per-tick. The coalescing timer is itself the perf win (bursts of
+`rangeChanged` collapse to one relayout; parented timer is cancelled on delete).
+**No new findings.** The seven open items above remain open and unaddressed by
+this range (it touched only storyline + layout code).
+
+### 2026-12-02 incremental run (`09a2972..HEAD` = `2517394`, label resizing + deferred startup media check NE-041/042)
+
+Two real code commits since last review (`bdf9727` release, `2517394`
+publication record). The genuinely new code is **annotation-label resizing**
+(`ui/canvas.py`, `annotation_label.py`) and the **deferred restored-media check**
+(`ui/main_window.py`, `__main__.py`, `ui/update_workflow.py`).
+
+- **Label resizing — reviewed clean, no finding.** The new `label_width`
+  geometry, `label_handle_points`, the `hit_test_handle` nearest-handle `min()`,
+  and `_resize_annotation_label` all run only in the Select drag gesture
+  (`_select_press`/`_select_drag`) or when drawing the already-selected label's
+  handles — user-driven, not a per-tick playback or export path. `annotation_label_layout`
+  gains one `label_width` clamp but is still called once per gesture there; it is
+  **not** memoized, so the open per-frame label-fit item below (annotation label
+  fit recomputed every paint/export frame) is unchanged and still stands.
+- **Startup media check — one low-priority finding (below).** Moving validation
+  off the UI thread is the right call (window show 1,453→215 ms; first preview
+  1,411→375 ms per the handoff bench) and the preview source is correctly probed
+  first. The remaining cost is that the background scan probes serially.
+
+- [ ] **Restored-media startup scan probes every source serially on one thread.**
+  `MainWindow._start_restored_media_check` (`ui/main_window.py:2675`; `scan()` at
+  `:2700`) runs on a single daemon thread that loops the unique sources and calls
+  the per-source `check(clip)` one at a time; for video sources that is a blocking
+  `probe_video` ffmpeg subprocess each. The preview source is prioritized first
+  (good — that is what unblocks the first frame), but the full "unavailable media"
+  report only appears after the serial sum of all probes (~N × per-probe; the
+  handoff measured ~150 ms each, so ~1.2 s for 8 sources). A bounded thread pool
+  (preview first, then the rest concurrently) would surface missing/unreadable
+  media sooner, matching the parallel-hydration pattern already used for iCloud
+  dataless files (CLAUDE.md venv note, 32-thread pool). Low priority: it is
+  already off the UI thread and the first preview is unaffected; the win is only
+  the latency of the completeness report, and probe results are cached by file
+  signature so a given source is probed once. Affected: `ui/main_window.py`.
+
+### 2026-12-14 incremental run (`2517394..bff04c0` = NeuroEdit 1.3.0 alpha 1 + alpha 2)
+
+First real-change run since 2026-12-02 (the 2026-12-03→12-11 runs were all no-op).
+Four source commits shipped the 1.3.0 alpha 1/alpha 2 waves (`82717b3`, `ad121b5`
+plus two `[skip ci]` publication records): 22 source files, +1,807/-876. Deep-dived
+the perf-relevant changes — binary-search clip lookup + playback tick, the precise
+trim-to-playhead rewrite, the timeline visible-region cache + filmstrip, the rebuilt
+export image cache, the new shared `video_probe.py` / `FrameReader`, the background
+autosave writer (`ui/history.py`), and the new `ui/export_review.py` review player.
+This wave was multi-agent reviewed and benchmarked per HANDOFF (2026-12-11/12), and
+the hot paths were re-verified clean here.
+
+**Four open items resolved by this wave** (checked off above): the double trim-drag
+rewind (precise-trim rewrite), the per-tick filmstrip key rebuild (visible-region
+cache), the ~6 per-tick linear clip scans (binary-search `clip_at_time`), and the
+per-export-frame static-mask re-decode (export image-cache `_read_overlay_image`).
+
+**Four items still open and unaddressed by this range:** the no-redaction
+`move_redactions_with_clips` sort (`models.py:580` — still builds+sorts `moves`
+before the all-zero-shift short-circuit, no "no redaction annotations" early return),
+the per-frame `annotation_label_layout` recompute (still not memoized; line refs
+refreshed above), the O(n²·log n) clip-reorder storyline preview (`_preview_clip_move`
+still calls `storyline_insert_index` + `storyline_move_preview`, each rebuilding
+`storyline_order()`, and `connected_to_span` still recomputes `anchored` per shifted
+item at `models.py:687`), and the serial restored-media startup scan (line refs
+refreshed above).
+
+**No new findings.** The genuinely new code is either carefully optimized
+(binary-search lookup, `FrameReader` CFR grab-forward + VFR PTS bracketing shared by
+preview/scrub/thumbnail/export, LRU image caches, background autosave writer) or
+cold-path/user-driven (`export_review.py`, `project_store.py` asset-root handling,
+`tutorial.py`, `labels_panel.py`, `audio_panel.py`). Scrub/thumbnail decoders use the
+cheap metadata-only `VideoProbe.from_capture` and reuse one `FrameReader` per source,
+so the ffmpeg-spawning `probe_video` stays off the per-frame paths. The per-tick
+`_static_fingerprint` rebuild is the accepted §44/§45 repaint design (benchmarked
+0.16 ms playhead repaint with 720 cuts/1,200 annotations/40 slides) — do not re-flag.
 
 ## P0 — Unblock and ship the current alpha
 

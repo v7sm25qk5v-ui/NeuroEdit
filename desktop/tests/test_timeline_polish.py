@@ -11,7 +11,7 @@ pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QStyle, QStyleOptionSlider, QWidget  # noqa: E402
+from PySide6.QtWidgets import QPushButton, QStyle, QStyleOptionSlider, QWidget  # noqa: E402
 
 from neuroedit_desktop.models import Annotation, ProjectState, VideoClip  # noqa: E402
 from neuroedit_desktop.ui import editor_panels, styles  # noqa: E402
@@ -32,6 +32,43 @@ def test_drop_prompt_tracks_last_clip_deletion(window, tmp_path, monkeypatch):  
     window.timeline.canvas._set_selection(("clip", clip.id))
     window.timeline.canvas._delete_selected_item()
     assert not prompt.isHidden()
+
+
+def test_media_list_shows_first_three_clips_and_collapses_when_empty(window, app, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(window, "_sync_player_to_timeline", lambda **_kwargs: None)
+    window.resize(1440, 900)
+    window.show()
+    media = window.media_panel
+    jump = next(b for b in media.findChildren(QPushButton) if b.text() == "Jump to Selected Clip")
+    assert media.clip_list.isHidden() and jump.isHidden()
+    for name in ("Exposure", "Dissection", "Final view"):
+        window.project.add_clip(tmp_path / f"{name}.mp4", duration=6, width=640, height=360)
+    media.refresh()
+    app.processEvents()
+    assert media.clip_list.isVisible() and jump.isVisible()
+    assert media.clip_list.verticalScrollBar().maximum() == 0
+    assert media._selected_clip_id() == window.project.active_clip_id
+    media.clip_list.setCurrentRow(0)
+    QTest.keyClick(media.clip_list, Qt.Key.Key_Down)
+    QTest.keyClick(jump, Qt.Key.Key_Space)
+    assert window.project.current_time == 6
+    window.project.clips.clear()
+    media.refresh()
+    assert media.clip_list.isHidden() and jump.isHidden()
+
+
+def test_short_timeline_fills_viewport_and_clamps_scrubbing(app):  # noqa: F811
+    timeline = RichTimelineWidget(ProjectState())
+    timeline.show()
+    try:
+        for width in (900, 1280):
+            timeline.resize(width, 380)
+            app.processEvents()
+            canvas = timeline.canvas
+            assert canvas.width() == timeline.scroll.viewport().width()
+            assert canvas._scrub_time(canvas.width() - 1) == timeline.project.duration
+    finally:
+        timeline.close()
 
 
 def test_keyboard_select_seek_and_split(reviewed, app):  # noqa: F811

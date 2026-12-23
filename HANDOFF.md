@@ -1,5 +1,76 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-23 — Visual redesign, prepared as 1.3.0 alpha 3 (on `bff04c0`)
+
+Implements the [design review](desktop/docs/design-review-2026-12-23/README.md) the user approved the same day. Codex built the foundation and stopped on its usage limit at 02:57 EST. Claude finished it. [Walkthrough](desktop/docs/releases/v1.3.0-alpha.3.md). Results: [after/](desktop/docs/design-review-2026-12-23/after/). Features, shortcuts, panel layout, saved files and exported video are unchanged.
+
+**Codex (all under `desktop/src/neuroedit_desktop/ui/`)**
+- `styles.py`: new light and dark palettes, selection tokens, quiet/primary button roles, Mac symbols.
+- `main_window.py`, `editor_panels.py`: one time readout beside Play, navy Export button, "Autosaved" with the path in a tooltip, panel fade, track names with color keys.
+- `audio_waveforms.py` (new): real narration waveforms replace a repeating decorative pattern.
+- `labels_panel.py`: readable preset names with swatches. `dialogs.py`: PHI review progress and grouped export sheet. Matching restyles in the library, SAM, audio, history, tutorial and export review files.
+
+**Claude**
+- `branding.py`: `ApertureMark` draws the logo's seven blades and opens them; at rest it is the exact SVG. `StartupSplash` shows during loading (`__main__.py`) and fades once the editor is up.
+- `export_workflow.py`: `ExportToast` moved from the status bar to a card below the Export button with file size and folder. Same signals and 10 s life; the timer pauses while hovered.
+- `editor_panels.py`: solid title bar and frame on the current clip, taller waveforms, label color dots, ruler minor ticks, slimmer trim grips, new playhead, themed delete button, borderless file browser.
+- `main_window.py`: segmented panel switcher, tool symbols from 1180 px wide, frameless panes, drop feedback on an empty project. Fixed two display problems: long case names showed their end, and the media list could highlight a different clip from the timeline after a seek.
+- `styles.py`: removed the stray line above the timeline toolbar, filled checkboxes, stronger focus ring on solid buttons, darker dim text (now at least 4.5:1).
+
+**Verified**
+- Ruff clean. Full suite: 1,081 passed, 0 failed (macOS, Python 3.13, PySide6 6.11.1). New checks are in `tests/test_editor_appearance.py`. `test_security_ui.py`'s ruler bound went from 10 to 30 lines for the minor ticks; it is still bounded.
+- Real widgets captured in both themes at 1440 × 900 and at the minimum window size, with synthetic media and isolated settings. Focus rings checked on five controls.
+- Timeline repaint with 720 clips and 1,200 labels: full 4.0–4.1 ms, playhead 0.19 ms (before: 4.0–4.1 and 0.17–0.18 ms).
+- Startup run through the real `main()` offscreen: splash, then editor, splash gone about 0.33 s later.
+- Release build made locally with `requirements-release.txt` pins: `NeuroEdit.app` builds, signs ad hoc, carries tag `v1.3.0-alpha.3`, starts with isolated settings and stays up. Suite also run in that environment. One part first hit the crash below, then passed on rerun.
+
+**Not verified**
+- Animations watched live on a display, hands-on use of the packaged app, Windows, VoiceOver, and real surgical footage.
+
+**Known issue, also in alpha 2 (not fixed here)**
+- The app can crash (SIGSEGV) as an export ends. `_start_export` in `ui/export_workflow.py` connects `worker.finished` to `worker.deleteLater`, which runs on the export thread while `_export_finished` drops the last Python reference on the main thread, so both destroy the same `ExportWorker`. Repeating `test_cancel_reaches_export_while_worker_is_busy` 12 times per process crashed 11 of 36 processes at `bff04c0` and at a similar rate here. Seen only in that test so far. Likely fix: keep the reference until `thread.finished`, and check the SAM and import workers for the same pattern.
+
+**Gotchas**
+- Mac symbols render only with the native Qt platform. `QT_QPA_PLATFORM=offscreen` captures show the text fallback and substitute fonts, which can clip the storage dialog. It is fine on native macOS.
+- A test file outside `desktop/tests/` does not load `conftest.py`, so `MainWindow` fixtures read and write the user's real preferences. Keep scratch tests inside `tests/`.
+- The project venv is in iCloud and can stall for minutes. Tests ran from a temporary local venv in `/private/tmp/neuroedit-visual-rOKkfevl/venv`, which a reboot may remove.
+
+**Next**
+1. Fix the export-end crash above.
+2. Install alpha 3 and watch the startup, empty project and export-complete animations.
+3. Check the text fallbacks on Windows.
+
+## 2026-12-23 — Visual design review
+
+[Screen review and proposed Labels view](desktop/docs/design-review-2026-12-23/README.md) cover start, edit, annotation, guided review and export on macOS at `bff04c0`. Six current captures use synthetic media. A seventh shows a temporary styling study. First priority is readable preset names with color swatches and clearer selection. The review itself changed no code; the entry above covers the implementation.
+
+## 2026-12-14 — Daily optimization automation ran (incremental, `2517394..bff04c0`)
+
+First real-change optimization run since 2026-12-02 (the 2026-12-03→12-11 runs
+were all no-op). Reviewed the NeuroEdit 1.3.0 alpha 1 + alpha 2 waves (`82717b3`,
+`ad121b5`, plus two `[skip ci]` publication records): 22 source files, +1,807/-876.
+No code changed — markdown only.
+
+- **Four prior backlog items resolved** and checked off in
+  [TODO.md](TODO.md) "Optimization Backlog": the double trim-drag rewind (precise-trim
+  rewrite), the per-tick filmstrip key rebuild (timeline visible-region cache), the
+  ~6 per-tick linear clip scans (binary-search `clip_at_time` /
+  `prepare_playback`), and the per-export-frame static-mask re-decode (export image
+  cache `_read_overlay_image`).
+- **Four items still open and unaddressed by this range:** the no-redaction
+  `move_redactions_with_clips` sort, the per-frame `annotation_label_layout`
+  recompute, the O(n²·log n) clip-reorder storyline preview, and the serial
+  restored-media startup scan. Line references for the two whose code moved were
+  refreshed in TODO.
+- **No new findings.** The new code (binary-search lookup, shared `video_probe.py`
+  / `FrameReader`, export LRU image caches, background autosave writer,
+  `ui/export_review.py`) is either carefully optimized or cold-path. Details in the
+  new TODO "2026-12-14 incremental run" section.
+- Set CLAUDE.md "Last reviewed" to `bff04c0` / 2026-12-14, added 1.3.0 architecture
+  notes (ordered-playback lookup, `video_probe`/`FrameReader`, export image caches,
+  precise trims, autosave writer, export review), and extended the timeline-paint
+  false-positive note to cover the new visible-region cache.
+
 ## 2026-12-12 — NeuroEdit 1.3.0 alpha 2 published
 
 [Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.2) · [Walkthrough](desktop/docs/releases/v1.3.0-alpha.2.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.2-verification.json)
@@ -9,12 +80,211 @@
 - The informational Windows suite reported 20 failures on main and 21 on the tag, with eight skips each. Both include the 19 Alpha 1 failures and a new path separator mismatch in `test_teaching_case.py:77` before playback assertions. The tag also failed a relative-time assertion (two versus three days). Compare paths as Path objects and check the time boundary in a follow-up.
 - Verified all three public downloads, SHA-256 hashes, GitHub attestations, DMG integrity, ZIP app signature and updater selection from Alpha 1. Mac is Apple Silicon, ad-hoc signed and unnotarized. Windows is unsigned. Native installation, update and restart remain unverified.
 
+## 2026-12-12 — Local 1.3.0 alpha 2 candidate
+
+[Walkthrough](desktop/docs/releases/v1.3.0-alpha.2.md). Local changes on `e1e1624`. Public Latest is still Alpha 1. The ignored `desktop/release/` folder contains the Apple Silicon candidate with numeric version 1.3.0 and updater tag `v1.3.0-alpha.2`.
+
+- **Editing.** Bracket keys and clip menu trim to playhead. Escape restores the previous trim. Dragging preserves gaps and downstream redactions. Preview speed menu and comma, period and slash shortcuts do not consume undo. Player duration callbacks respect probed timing, single-frame trims and the existing ripple rules.
+- **Playback.** Ordered clips use binary search with a fallback for overlaps. Preview and export agree on incoming fades at cuts. With 720 cuts, 1,200 labels and 40 slides over two synthetic hours, the steady playback tick went from 1.016 to 0.223 ms and the pre-cut tick from 1.191 to 0.230 ms. This excludes decoding and painting. Median trim-move CPU time with 720 additional markers fell from 3.684 to 2.085 ms.
+- **Timing and review.** The mixed 10/60 fps fixture originally measured 4.167 s and failed export. It now measures 4 s and produces 120 frames at 30 fps. Scrubbing, thumbnails, SAM and export use decoded timestamps when nominal seeking drifts. The mixed-speed test inspects all 78 output frames. Review PHI returns to skipped sections. Review video opens the finished MP4 from the toast or history. Narration requests macOS permission on Record.
+- **Checks.** Clean macOS source copy, 1,068 passes in 107.57 s. The strengthened audio and metadata assertions passed separately in a 31-test run. Ruff and diff checks passed. MPG cancellation tests wait for real staging and yield to the worker. The cause of the previous CI timeout remains unconfirmed.
+- **Mac packaging.** Verified the DMG checksum and the ad-hoc signatures of the copied DMG app and updater-extracted ZIP. Both loaded synthetic H.264 media from a saved case. The replacement test used the existing helper on a disposable Alpha 1 app, substituting an isolated executable launch for LaunchServices. Hidden Cocoa review controls played, paused and sought to one second. No Developer ID was available. No notarization, live microphone capture, Finder/Gatekeeper flow, real surgical material, VoiceOver, SAM inference or new Windows build was tested.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| `NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.dmg` | `80ea3a6ebf3fbea3bee59769456f35fb62110eab662e704da0b0d58efd3c9852` |
+| `NeuroEdit-v1.3.0-alpha.2-macOS-unsigned.zip` | `dc0978aa4b8b291e9e28d273c8b5b667cfe77b1ff36806ddc9984ff2c11ddadf` |
+
 ## 2026-12-12 — NeuroEdit 1.3.0 alpha 1 published
 
 - [v1.3.0-alpha.1](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.1) ships the surgeon workspace, guided PHI review, timeline improvements, project preservation and export fixes from `82717b3`. The README, GitHub Latest and Releases sidebar point to this alpha.
 - [Release CI](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/48943451632) passed after a macOS retry. The first job timed out while waiting for MPG import cancellation. That test passed 10 local repeats. All 1,033 tests passed from a clean local copy of the tag and again on the hosted retry. The original timeout remains unexplained. Windows passed five required checks. Its broader suite had 1,006 passes, 19 previously failing tests and eight skips.
 - [Signed build provenance](https://github.com/v7sm25qk5v-ui/NeuroEdit/attestations/80197962) verified against the tag, source commit and workflow for all three public downloads. The Apple Silicon app is ad-hoc signed without Developer ID or notarization. Windows is unsigned.
 - [Verification record](desktop/docs/releases/v1.3.0-alpha.1-verification.json) includes public SHA-256 hashes. The updater selected the Mac ZIP and Windows installer from 1.2.2. Native installation and update restart remain untested. The public builds downloaded for verification are in `desktop/release/published-v1.3.0-alpha.1/`.
+
+## 2026-12-11 — NeuroEdit 1.3.0 alpha 1 release preparation
+
+Pushed the surgeon workspace, export and preservation fixes, tests and [release notes](desktop/docs/releases/v1.3.0-alpha.1.md) to main at `82717b3`. The [manual installer workflow](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/48932160229) runs without publishing. It requires all three downloads and signs build provenance in a job separate from publication. Local Ruff, actionlint, the eight focused version, updater and teaching-case tests, and the staged diff check passed.
+
+Only an Apple Development identity was available locally. The current packaging uses ad-hoc signing for the Mac app without Developer ID or notarization. The Windows installer has no Authenticode signature. A build attestation verifies the origin of the downloaded bytes independently of platform signing.
+
+The [main checks](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/48932149658) and manual run passed. Both reported 1,033 macOS passes and 5 required Windows passes. The informational suite on each Windows runner reported 1,006 passes, 19 failures and 8 skips. All 19 failures also occurred in the 1.2.2 tagged run.
+
+Downloaded the three CI files to `desktop/release/ci-48932160229/` alongside a copy of the [signed Sigstore attestation](https://github.com/v7sm25qk5v-ui/NeuroEdit/attestations/80166848). GitHub CLI verified each file against the workflow, `refs/heads/main` and commit `82717b353ccffc4b6c3d777429365c70c5ae6e0c`. The DMG checksum, ZIP app's strict ad-hoc signature, arm64 architecture, version 1.3.0 and updater label passed inspection. Bundled FFmpeg transcoded 24 synthetic frames. No installed update or Windows installation was run.
+
+These manual build outputs predate publication. Use the verified tagged downloads above for distribution.
+
+## 2026-12-11 — Surgeon workspace and local 1.3.0 alpha 1
+
+Prepared a local Apple Silicon test build for attendings and residents. [Release notes and walkthrough](desktop/docs/releases/v1.3.0-alpha.1.md) · [Native Cocoa review capture](desktop/docs/review-2026-12-11/06-teaching-workspace.png). Version metadata is 1.3.0 with packaged updater tag `v1.3.0-alpha.1`. Nothing was pushed, tagged or published. The public README and release links still point to 1.2.2.
+
+- **Editing.** New projects start in Edit with the right inspector hidden. Named drawing tools expose relevant controls. Review PHI and Redact are visible in the header. Case plan holds video type and the existing planning fields. Slide and audio activation reveal the matching inspector. The tutorial shows Box before asking for a label. Existing features remain available, including SAM in source builds.
+- **Privacy.** A timeline edit could clear approval in the model while leaving Case plan checked. Editing notes then silently restored approval. The regression in `test_edit_workspace.py` reproduced it. Review checks now synchronize on invalidation, and notes cannot change those confirmations.
+- **Media.** Import, preview, relink and export share a video probe and a half-frame rounding rule. Real 10 fps and 60 fps cases verify the boundary. Relinking preserves the full source extent required by split clips. Unreadable timing or dimensions fail validation.
+- **Performance.** The timeline caches the visible region, skips distant items and avoids recalculating unrelated lane geometry. In a two-hour synthetic case with 720 cuts, 1,200 annotations and 40 slides, median playhead repaint fell from 228.7 to 0.16 ms, scrolling from 229.7 to 5.63 ms and pointer hit-testing from 178.6 to 2.44 ms. These are six-operation offscreen medians with a 978 × 272 viewport and thumbnail decoding stubbed. They do not measure playback throughput.
+- **Verification.** The new teaching-case test imports a movie, splits it, adds a landmark and a redaction across the cut, completes review and saves the case. A fresh window reopens and exports it. The test checks the report and the pixels of all 24 frames. A separate hidden Cocoa check confirmed a decoded frame at the resumed review stop. The first sandboxed packaged launch timed out during decode. Outside the sandbox the extracted app opened the synthetic H.264 case with an isolated home. Bundled FFmpeg also completed a software transcode.
+- **Final checks.** All 1,033 tests passed in 271.09 seconds with Python 3.13, the release constraints and offscreen Qt on macOS. Ruff and `git diff --check` passed.
+- **Local artifacts.** Both files are in the ignored `desktop/release/` directory. The ZIP passed archive testing, the extracted app passed strict ad-hoc signature verification and the disk image passed checksum verification. These are unsigned distribution builds without notarization. No installed-app update cycle, Windows run, actual surgical footage, VoiceOver, microphone or SAM inference was verified.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.dmg` | `22d443912b2ce33602aee17ffcd8e6cd9158ac1d86d393834befdcb22ae60f44` |
+| `NeuroEdit-v1.3.0-alpha.1-macOS-unsigned.zip` | `c9c3908e01a630e3941c6648d64f80099396fe1afb7dfe39c4b610daa34be9b9` |
+
+## 2026-12-11 — Implemented the project, export and editing review
+
+Local changes on top of `2517394`. The [December review](desktop/docs/review-2026-12-11/REVIEW.md) records the original behavior. No version bump or release.
+
+- **Project files.** Moved and copied cases resolve locally owned masks, tracked frames, recordings, stills and converted media. Saves record the asset root. Legacy cases infer the root from recognizable app-generated filenames and keep ambiguous external links. Cleanup leaves masks alone when a reference cannot be resolved. Save As allocates fresh names for collisions, updates undo paths and publishes the manifest last. Cancellation and write failure retain the destination's original files. Newer schemas open read-only with a compatible-copy option when readable. Unknown fields can be lost in the copy.
+- **Export.** Both render paths check trim bounds and stop on incomplete footage. Unreadable active narration and required overlay images fail with an item-specific message. Hardware session creation failures retry once using libx264. Each image cache has a 32 MiB limit, and at most two source decoders remain open. Twelve synthetic full-HD stills retained 29.7 MiB of decoded image data at peak, down from 71.2 MiB. Revisited stills and video frames matched byte for byte.
+- **Editing.** [Guided review now runs beside the preview](desktop/docs/review-2026-12-11/05-review-after.png). It seeks on entry, supports playback, scrubbing and redaction, and clears stale progress after content edits. A loaded, stopped player enters pause to display the requested frame. Returning to Export restores draft choices and refreshes the review state. The empty preview shows a drop cue. Tab into the timeline and use Up or Down to select an item. Fades share a menu. Frame steps use the source rate and clip speed, with a 30 fps fallback.
+- **Responsiveness.** Open and Open Recent check media in the background, prioritizing the playhead. With 20 simulated 20 ms probes, Open Recent returned in 7 ms and a queued UI timer fired while the scan continued. The earlier synchronous validation took 492 ms. For 100 brushes of 250 points each, median dispatch of an existing autosave snapshot took 0.03 ms across seven edits. The previous 48.5 ms included writing. Encoding and writing now run on a worker, with revision checks and a flush before close or switch. Label gestures keep the current list item and update the preview without a full panel rebuild.
+- **Verification.** All 1,023 desktop tests passed in 113.69 s on macOS with Python 3.13 and offscreen Qt. The two existing tutorial mouse-event deprecation warnings remain. Ruff and `git diff --check` passed. Synthetic copies and moves exported without warnings. A real VideoToolbox session failure in the sandbox triggered software recovery on both export paths, producing 30 decodable frames each.
+- **CI.** The five Windows smoke cases passed locally on macOS. The workflow now requires open, save, relink and software export on Windows, while the wider Windows suite remains informational. Six export privacy tests use temporary writable folders.
+- **Still to verify.** Run the Windows workflow and triage remaining platform failures. Check native screen-reader announcements, variable-frame-rate stepping and performance on representative projects. UI checks here used offscreen Qt and synthetic media.
+
+## 2026-12-11 — Codebase and editing workflow review
+
+Reviewed v1.2.2 at `2517394`. The [full review with four current screenshots](desktop/docs/review-2026-12-11/REVIEW.md) includes reproduction conditions, source locations, measurements and acceptance checks. This pass added review documentation and evidence only.
+
+- First repairs to schedule are moved-project mask deletion on close, partial replacement of an existing project's assets after Save As cancellation, and destructive autosave when viewing a newer-schema project.
+- Real software exports reproduced a frozen tail after a source was shortened and silent omission of a damaged narration track and missing SAM overlay. Guided PHI Review resumed on the wrong frame and its modal controls prevented the requested scrubbing.
+- Measured explicit project-open blocking, export memory retention, autosave and undo costs, and inspector list rebuilding. The report also covers keyboard access, frame stepping, export settings lost during review, and Windows test coverage.
+- Local verification on macOS passed Ruff and all 981 desktop tests with two tutorial deprecation warnings. The separate synthetic review fixtures exposed the findings above. Windows figures in the report are from the checked-in v1.2.2 release record.
+
+## 2026-12-11 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04/05/06/07/08/10 runs re-checked (no run fired 2026-12-09) — so
+  `git log 2517394..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior runs' own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed
+  (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06,
+  2026-12-07, 2026-12-08, 2026-12-10, and again 2026-12-11 (no run fired
+  2026-12-09)" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-10 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04/05/06/07/08 runs re-checked (no run fired 2026-12-09) — so
+  `git log 2517394..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior runs' own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed
+  (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06,
+  2026-12-07, 2026-12-08, and again 2026-12-10 (no run fired 2026-12-09)" so the
+  30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-08 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04/05/06/07 runs re-checked — so `git log 2517394..HEAD` is empty and
+  there is nothing new to analyze. The only working-tree changes are the prior
+  runs' own (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06,
+  2026-12-07, and again 2026-12-08" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-07 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04/05/06 runs re-checked — so `git log 2517394..HEAD` is empty and
+  there is nothing new to analyze. The only working-tree changes are the prior
+  runs' own (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-06, and
+  again 2026-12-07" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-06 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04/05 runs re-checked — so `git log 2517394..HEAD` is empty and there
+  is nothing new to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, 2026-12-05, and again
+  2026-12-06" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-05 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03/04 runs re-checked — so `git log 2517394..HEAD` is empty and there is
+  nothing new to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03, 2026-12-04, and again 2026-12-05" so the
+  30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-04 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed and the
+  2026-12-03 run re-checked — so `git log 2517394..HEAD` is empty and there is
+  nothing new to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items at lines 312/347/381/397/425/444/474/534 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and extended the existing
+  re-check line to "Re-checked 2026-12-03 and again 2026-12-04" so the 30-day
+  staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-03 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `2517394` — the same commit the 2026-12-02 run reviewed — so
+  `git log 2517394..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior runs' own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed
+  (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the eight open optimization items from the 2026-12-02 run all remain open).
+- CLAUDE.md memory: left "Last reviewed" at `2517394` and appended a "Re-checked
+  2026-12-03" note to the 2026-12-02 entry so the 30-day staleness clock reflects
+  today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-12-02 — Optimization automation (incremental)
+
+- Daily optimization scan ran over `09a2972..2517394` (NeuroEdit 1.2.2: label
+  resizing NE-041, deferred restored-media check NE-042). Label resizing reviewed
+  clean (Select-gesture/paint-on-selection only, not a hot path). One new
+  low-priority finding filed in TODO.md "2026-12-02 incremental run": the startup
+  media scan probes restored sources serially on one thread, so the full
+  unavailable-media report is the serial sum of all probes (a bounded pool would
+  report sooner). Eight optimization items now open. `desktop/CLAUDE.md` "Last
+  reviewed" advanced to `2517394`. No code changed.
 
 ## 2026-12-01 — NeuroEdit 1.2.2 published
 
@@ -64,6 +334,172 @@
   219 targeted tests passed, including restored preview ordering, discarded
   results after project replacement, and label preview/export parity. Ruff and
   `git diff --check` passed. The changes are local and await installed-app testing.
+
+## 2026-12-01 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25/2026-11-26/2026-11-27/2026-11-28/2026-11-29/2026-11-30
+  runs re-checked — so `git log 09a2972..HEAD` is empty and there is nothing new
+  to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23 … 2026-11-30, and again 2026-12-01"
+  (nine consecutive no-op runs) so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-30 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25/2026-11-26/2026-11-27/2026-11-28/2026-11-29
+  runs re-checked — so `git log 09a2972..HEAD` is empty and there is nothing new
+  to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26,
+  2026-11-27, 2026-11-28, 2026-11-29, and again 2026-11-30" so the 30-day
+  staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-29 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25/2026-11-26/2026-11-27/2026-11-28 runs
+  re-checked — so `git log 09a2972..HEAD` is empty and there is nothing new to
+  analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 299/334/368/384/412/431/461 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26,
+  2026-11-27, 2026-11-28, and again 2026-11-29" so the 30-day staleness clock
+  reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-28 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25/2026-11-26/2026-11-27 runs re-checked — so
+  `git log 09a2972..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior runs' own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed
+  (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26,
+  2026-11-27, and again 2026-11-28" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-27 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25/2026-11-26 runs re-checked — so
+  `git log 09a2972..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior runs' own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed
+  (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, 2026-11-25, 2026-11-26,
+  and again 2026-11-27" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-26 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24/2026-11-25 runs re-checked — so `git log 09a2972..HEAD`
+  is empty and there is nothing new to analyze. The only working-tree changes are
+  the prior runs' own (still-uncommitted) markdown edits to HANDOFF.md, TODO.md,
+  and desktop/CLAUDE.md; no source files changed (`git status` shows only `.md`).
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, 2026-11-25, and again
+  2026-11-26" so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-25 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23/2026-11-24 runs re-checked — so `git log 09a2972..HEAD` is empty and
+  there is nothing new to analyze. The only working-tree changes are the prior
+  runs' own (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and
+  desktop/CLAUDE.md; no source files changed.
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and extended the existing
+  re-check line to "Re-checked 2026-11-23, 2026-11-24, and again 2026-11-25" so
+  the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-24 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed and the
+  2026-11-23 run re-checked — so `git log 09a2972..HEAD` is empty and there is
+  nothing new to analyze. The only working-tree changes are the prior runs' own
+  (still-uncommitted) markdown edits to HANDOFF.md, TODO.md, and desktop/CLAUDE.md;
+  no source files changed.
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items at lines 312/347/381/397/425/444/474 all
+  remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and folded a "Re-checked
+  2026-11-24" note into the existing 2026-11-23 re-check line so the 30-day
+  staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-23 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `09a2972` — the same commit the 2026-11-22 run reviewed, so
+  `git log 09a2972..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the prior run's own (still-uncommitted) markdown edits
+  to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed.
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the seven open optimization items all remain open).
+- CLAUDE.md memory: left "Last reviewed" at `09a2972` and added a "Re-checked
+  2026-11-23 — no new commits" note so the 30-day staleness clock reflects today;
+  also corrected the "Mode" next-review marker from `f9bbffe` to `09a2972` (the
+  2026-11-22 run reviewed through `09a2972`).
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-22 — Daily optimization automation ran (incremental, `f9bbffe..HEAD`, no new findings)
+
+- Incremental run over `f9bbffe..09a2972` (the 1.2 / 1.2.1 release waves).
+  Markdown only — no code changed. The storyline-move + import-placement rewrite
+  is now committed verbatim from the working tree the 2026-11-21 pass already
+  deep-dived, so it was not re-reviewed; its open finding (clip-reorder preview
+  recomputes the storyline O(n) times per drag) stands.
+- Reviewed the genuinely new code: the **combined playback/timeline controls
+  layout** + **timer teardown** in `RichTimelineWidget` (`ui/editor_panels.py`,
+  commits `a40e4ca`/`7447149`/`b8bc574`) — shared toolbar scroll area, new
+  splitter-aware `_update_height_limit` (replaced the fixed-300 px
+  `_timeline_scroll_height`), and a coalescing widget-parented `_height_timer`
+  that replaced per-signal `QTimer.singleShot`. Confirmed cold-path: the
+  per-frame playback tick uses `refresh_playhead`; the full `refresh()` that
+  drives `_update_height_limit` runs only on a clip/duration transition
+  (`main_window.py:_refresh_timeline_playhead`). Senior-reviewed, and the
+  coalescing timer is itself the perf win. **No new findings.**
+- **TODO.md "Optimization Backlog":** added a "2026-11-22 incremental run" note
+  recording the review and the no-new-findings outcome. Nothing checked off (the
+  range touched only storyline + layout code; the seven open items are untouched).
+- **CLAUDE.md memory:** set "Last reviewed" to `09a2972` / 2026-11-22; moved the
+  2026-11-21 entry to "Prior reviewed" and added the reviewed-clean layout note.
+- Markdown consistency: checked the .md files touched in the range (release notes
+  v1.2.0/v1.2.1, README, HANDOFF, TODO, CLAUDE); consistent, no fixes needed.
 
 ## 2026-11-21 — NeuroEdit 1.2.1 published and verified
 
@@ -166,6 +602,29 @@
   local HANDOFF/TODO/CLAUDE changes were preserved. Implemented locally; no tag,
   installer rebuild, push or release requested for this layout change yet.
 
+## 2026-11-21 — Local full suite green on 1.2 after restoring iCloud files (no code changed)
+
+- **Cause of the slow/failing local runs:** iCloud had evicted 36,682 of 37,543 venv
+  files (~1.26 GB, `~/Documents/Claude/venv`) and 57 files under `desktop/src`
+  (including `__main__.py`, update modules, icons, `tutorial_clip.mp4`). Restored them in
+  place with `cat` over every file plus `brctl download` on the venv folder. Nothing was
+  moved. Free disk is now ~12 GB. Check with `st_flags & 0x40000000` (dataless) and
+  restore again if runs slow down.
+- **Result at `74b91e3` (1.2):** full suite **971 passed**, 0 failed, 2 existing
+  deprecation warnings, **106 s**. Before the restore it was 6 failures in 518 s. `ruff
+  check src tests scripts` is clean.
+- **Export cancel latency (shipped in 1.1) is not a bug:** both
+  `test_cancel_during_real_encode_returns_within_a_second` variants passed 3/3. A
+  standalone kill-then-join of the bundled ffmpeg took 5–7 ms with a 0 ms reader join,
+  so the earlier 2.01 s was the `reader.join(timeout=2)` waiting on the evicted venv.
+- **`test_main_window_import_keeps_exporter_lazy`:** it failed once on the first cold
+  run (42 s, before the `src` files were restored), then passed in 12.7 s and 0.4 s, and
+  passed in the full run.
+- **Still open:** Main CI's `test_dragging_on_empty_timeline_scrubs_the_playhead` (70 ms
+  wait, see the 1.2 entry) passed locally. It looks like CI-runner timing; consider a
+  longer wait if it fails again. Import placement and storyline moves are still not tried
+  in the installed app.
+
 ## 2026-11-21 — NeuroEdit 1.2 published
 
 - Published [v1.2.0](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.2.0)
@@ -191,6 +650,29 @@
   Updated the package version, README, and release notes for the GitHub
   installer workflow. Used the targeted test results below and GitHub CI
   for release verification. Daily optimization notes remain local.
+
+## 2026-11-21 — Daily optimization automation ran (incremental, deep-dived uncommitted storyline rewrite)
+
+- `HEAD` is still `f9bbffe` (`f9bbffe..HEAD` empty), but the working tree carries
+  the storyline-move + import-placement rewrite from the 2026-11-20 entry below
+  (`models.py` +278, `ui/editor_panels.py`, `ui/main_window.py`), which the
+  2026-11-20 no-op run had not yet deep-dived. This run reviewed it (no code
+  changed — markdown only).
+- **TODO.md "Optimization Backlog":** checked off the 2026-11-13 item *"Clip
+  reorder re-places only redactions"* — the rewrite resolves it
+  (`_commit_clip_move` → `reorder_storyline`, which moves connected markers,
+  finite labels, slides and short audio with each clip via `connected_to_span`).
+  Added a "2026-11-21 incremental run" note with one new low-to-moderate finding:
+  `_preview_clip_move` recomputes `_reserved_gaps`/`storyline_slides`/
+  `storyline_order` ≈ `2+n` times per clip-drag mouse-move (O(n²·log n) per
+  preview) — memoize the storyline order/slide set per preview.
+- The import path (`insert_clips_at`, `_timeline_time_at_drop`,
+  `_finish_media_import`) is once-per-import, not a hot path — no finding.
+- **CLAUDE.md memory:** set "Last reviewed" to 2026-11-21, recorded the item
+  resolution and the new finding, and added a reviewed-clean note so a future run
+  doesn't re-review the rewrite from scratch when it commits.
+- Markdown consistency: checked the touched .md files (TODO.md, CLAUDE.md,
+  HANDOFF.md); no fixes needed.
 
 ## 2026-11-20 — Import at the playhead and move clips with connected items
 
@@ -224,6 +706,41 @@
   cancel-latency test at 2.0 s). None of those touch today's code. Not tried in the
   running app.
 - **Next:** try both behaviors in the installed app.
+
+## 2026-11-20 — Daily optimization automation ran (no new commits, no-op)
+
+- `HEAD` is still `f9bbffe` — the same commit the 2026-11-19 run reviewed, so
+  `git log f9bbffe..HEAD` is empty and there is nothing new to analyze. The only
+  working-tree changes are the 2026-11-19 run's own (still-uncommitted) markdown
+  edits to HANDOFF.md, TODO.md, and desktop/CLAUDE.md; no source files changed.
+- No TODO.md changes: no new findings, and no open backlog item was implemented
+  (the two 2026-11-19 items and the five earlier open items all remain open).
+- CLAUDE.md memory: left "Last reviewed" at `f9bbffe` and added a "re-checked
+  2026-11-20 — no new commits" note so the 30-day staleness clock reflects today.
+- Markdown consistency: checked the touched .md files; no fixes needed.
+
+## 2026-11-19 — Daily optimization automation ran (incremental, no code changes)
+
+- Scanned `7a2fb21..f9bbffe` (the v0.5.23 → NeuroEdit 1.1 waves): 36 source files
+  changed in the range, +3.4k/-1.1k over `src/`. Deep-dived the new/rewritten
+  code — `annotation_label.py` (NE-033 shared label fitter), `ui/scrub_preview.py`
+  (NE-034 decoder), `project_copy.py` (Save As copy), `ui/wheel_guard.py`,
+  `export_plan.py`, the rebuilt `exporter.py`, and the one-sheet `ui/dialogs.py`.
+- TODO.md "Optimization Backlog": added a "2026-11-19 incremental run" note with
+  two low-priority findings — the NE-033 label fit layout is recomputed per export
+  frame / preview tick though its result is constant per annotation+source size
+  (cache the frozen `LabelLayout`), and `exporter._paint_annotations` re-decodes a
+  static mask PNG from disk every export frame (pre-existing June-6 code, flagged
+  as a redundant-I/O opportunity, not a regression). `scrub_preview.py`,
+  `project_copy.py`, and the `_chevron_icon` temp writer were reviewed clean.
+- CLAUDE.md memory: "Last reviewed" → `f9bbffe` / 2026-11-19; added high-signal
+  architecture notes for clip speed, label fitting, the scrub decoder, Save As
+  copy, and the wheel guard; recorded the three clean modules as false positives;
+  and corrected the stale published-baseline test count (723 → 943, the 1.1 CI).
+- The five earlier open items (2026-11-13 double trim-rewind / reorder-replacement
+  scope / no-redaction early return; 2026-11-18 filmstrip key rebuild / per-tick
+  scan) remain open — this wave rewrote `editor_panels.py`/`main_window.py` for
+  other reasons but did not touch them.
 
 ## 2026-11-18 — NeuroEdit 1.1 published
 

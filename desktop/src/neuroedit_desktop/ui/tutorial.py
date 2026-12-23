@@ -98,23 +98,6 @@ class TutorialCard(QFrame):
                 color: {styles.TEXT_SECONDARY};
                 font-size: 11px;
             }}
-            QPushButton#tutorialNext {{
-                background: {styles.PRIMARY};
-                color: white;
-                border: none;
-                border-radius: 6px;
-                padding: 6px 14px;
-                font-weight: 600;
-            }}
-            QPushButton#tutorialNext:hover {{ background: {styles.ACCENT_CYAN}; }}
-            QPushButton#tutorialSkip {{
-                background: transparent;
-                color: {styles.TEXT_SECONDARY};
-                border: 1px solid {styles.BORDER_BRIGHT};
-                border-radius: 6px;
-                padding: 6px 12px;
-            }}
-            QPushButton#tutorialSkip:hover {{ color: {styles.TEXT_PRIMARY}; }}
         """)
         self.setMinimumWidth(280)
         self.setMaximumWidth(360)
@@ -129,9 +112,11 @@ class TutorialCard(QFrame):
         self.progress_label.setObjectName("tutorialProgress")
         self.next_btn = QPushButton("Next ›")
         self.next_btn.setObjectName("tutorialNext")
+        self.next_btn.setProperty("variant", "primary")
         self.next_btn.clicked.connect(self.next_clicked)
         self.skip_btn = QPushButton("Skip tour")
         self.skip_btn.setObjectName("tutorialSkip")
+        self.skip_btn.setProperty("role", "quietAction")
         self.skip_btn.clicked.connect(self.skip_clicked)
 
         layout = QVBoxLayout(self)

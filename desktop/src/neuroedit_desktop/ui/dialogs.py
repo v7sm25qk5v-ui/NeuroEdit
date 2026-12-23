@@ -16,12 +16,14 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -46,12 +48,12 @@ from neuroedit_desktop.export_plan import (
 )
 from neuroedit_desktop.models import ProjectState
 from neuroedit_desktop.project_copy import format_bytes
+from neuroedit_desktop.ui import styles
 from neuroedit_desktop.ui.editor_panels import (
     project_has_active_audio_tracks,
     project_preflight_warnings,
 )
 from neuroedit_desktop.ui.project_library import relative_time
-from neuroedit_desktop.ui.styles import ACCENT_AMBER, TEXT_MUTED
 from neuroedit_desktop.ui.timeline_utils import fmt_time as format_time
 from neuroedit_desktop.ui.timeline_utils import project_end_time
 
@@ -137,6 +139,7 @@ class SamSetupDialog(QDialog):
         self.setMinimumWidth(480)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
 
         intro = QLabel(
@@ -167,6 +170,7 @@ class SamSetupDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Download")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setProperty("variant", "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -228,6 +232,7 @@ class StorageLocationDialog(QDialog):
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Ok
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use This Location")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setProperty("variant", "primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -301,8 +306,15 @@ class PhiReviewDialog(QDialog):
                 break
 
         self.progress_label = QLabel()
-        self.progress_label.setProperty("role", "title")
+        self.progress_label.setProperty("role", "section")
+        self.progress_label.setWordWrap(True)
+        self.progress = QProgressBar()
+        self.progress.setObjectName("reviewProgress")
+        self.progress.setAccessibleName("Sections reviewed")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
         self.item_label = QLabel()
+        self.item_label.setProperty("role", "section")
         self.item_label.setTextFormat(Qt.TextFormat.PlainText)
         self.item_label.setWordWrap(True)
         self.hint_label = QLabel()
@@ -315,9 +327,10 @@ class PhiReviewDialog(QDialog):
         self.skip_btn.setToolTip("Move on without marking this section reviewed.")
         self.skip_btn.clicked.connect(self._go_next)
         self.mark_btn = QPushButton()
-        self.mark_btn.setProperty("variant", "cyan")
+        self.mark_btn.setProperty("variant", "primary")
         self.mark_btn.clicked.connect(self._mark_and_next)
         self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setProperty("role", "quietAction")
         self.pause_btn.setToolTip("Pause guided review and save your progress.")
         self.pause_btn.clicked.connect(self.reject)
         self.jump_btn = QPushButton("Restart")
@@ -334,8 +347,8 @@ class PhiReviewDialog(QDialog):
         nav.addWidget(self.jump_btn)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(8)
         heading = QHBoxLayout()
         title = QLabel("Guided PHI Review")
         title.setProperty("role", "title")
@@ -344,12 +357,16 @@ class PhiReviewDialog(QDialog):
         heading.addWidget(self.pause_btn)
         layout.addLayout(heading)
         layout.addWidget(self.progress_label)
+        layout.addWidget(self.progress)
         details = QWidget()
         details_layout = QVBoxLayout(details)
-        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setContentsMargins(0, 4, 4, 0)
+        details_layout.setSpacing(8)
         details_layout.addWidget(self.item_label)
         details_layout.addWidget(self.hint_label)
+        details_layout.addStretch()
         self.description = QScrollArea()
+        self.description.setFrameShape(QFrame.Shape.NoFrame)
         self.description.setWidget(details)
         self.description.setWidgetResizable(True)
         self.description.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -448,6 +465,9 @@ class PhiReviewDialog(QDialog):
 
     def _show_stop(self, *, seek: bool = True) -> None:
         total = len(self.stops)
+        self.progress.setVisible(total > 0)
+        self.progress.setMaximum(max(total, 1))
+        self.progress.setValue(len(self._reviewed))
         self.description.verticalScrollBar().setValue(0)
         self.mark_btn.setEnabled(total > 0)
         self.skip_btn.setEnabled(total > 0)
@@ -491,6 +511,7 @@ class PhiReviewDialog(QDialog):
             self._refresh_stops()
         if self._index < len(self.stops):
             self._reviewed.add(self.stops[self._index][0])
+            self.progress.setValue(len(self._reviewed))
             self.progress_changed.emit()
         # Return to skipped sections without requiring a second trip through Export.
         for offset in range(1, len(self.stops) + 1):
@@ -566,10 +587,8 @@ def _link_button(text: str) -> QPushButton:
     """A borderless text button (the app style gives every QPushButton a frame)."""
     button = QPushButton(text)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
-    button.setStyleSheet(
-        "QPushButton { border: none; background: transparent; text-align: left;"
-        " padding: 2px 0px; }"
-    )
+    button.setProperty("role", "quietAction")
+    button.setStyleSheet("QPushButton { text-align: left; padding: 2px 0; }")
     return button
 
 
@@ -587,7 +606,6 @@ class ExportDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export")
-        self.setMinimumWidth(600)
         project = project if project is not None else ProjectState()
         self._project = project
         prefs = dict(project.export_preferences or {})
@@ -603,10 +621,11 @@ class ExportDialog(QDialog):
 
         # Header
         title = QLabel(project.project_name or DEFAULT_EXPORT_NAME)
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setProperty("role", "title")
         title.setWordWrap(True)
         length = QLabel(format_time(self._duration))
-        length.setProperty("role", "muted")
+        length.setProperty("role", "timecode")
         header = QHBoxLayout()
         header.addWidget(title, 1)
         header.addWidget(length, 0, Qt.AlignmentFlag.AlignTop)
@@ -622,12 +641,16 @@ class ExportDialog(QDialog):
         self.preset_buttons: dict[str, QRadioButton] = {}
         quality_box = QVBoxLayout()
         quality_box.setSpacing(4)
+        choices = QHBoxLayout()
+        choices.setSpacing(12)
         for preset in QUALITY_PRESETS:
             button = QRadioButton(preset.label)
             button.setToolTip(preset.help)
             self.preset_group.addButton(button)
             self.preset_buttons[preset.key] = button
-            quality_box.addWidget(button)
+            choices.addWidget(button)
+        choices.addStretch()
+        quality_box.addLayout(choices)
         self.preset_buttons[chosen_key].setChecked(True)
         self.help_label = QLabel()
         self.help_label.setProperty("role", "muted")
@@ -704,7 +727,7 @@ class ExportDialog(QDialog):
         self.name_edit.textEdited.connect(self._name_edited)
         self.name_edit.textChanged.connect(self._refresh_destination)
         self.replace_note = QLabel("Replaces the existing file")
-        self.replace_note.setStyleSheet(f"color: {ACCENT_AMBER};")
+        self.replace_note.setStyleSheet(f"color: {styles.ACCENT_AMBER};")
         self.folder_label = QLabel()
         self.folder_button = QPushButton("Change…")
         self.folder_button.clicked.connect(self._choose_folder)
@@ -718,14 +741,19 @@ class ExportDialog(QDialog):
 
         # A grid, not a QFormLayout: it sizes wrapped labels correctly.
         form = QGridLayout()
-        form.setVerticalSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(16)
         form.setColumnStretch(1, 1)
         rows = (
             ("Quality", quality_box), ("Audio", audio_box),
             ("Captions", self.burn_captions_check), ("", self.more_toggle),
-            ("", self.more_widget), ("Save as", save_box), ("Where", where_row),
+            ("", self.more_widget), ("Destination", None),
+            ("Save as", save_box), ("Where", where_row),
         )
         for row, (caption, content) in enumerate(rows):
+            if content is None:
+                form.addWidget(self._section_heading(caption), row, 0, 1, 2)
+                continue
             if caption:
                 form.addWidget(QLabel(caption), row, 0, Qt.AlignmentFlag.AlignTop)
             if isinstance(content, QWidget):
@@ -734,8 +762,6 @@ class ExportDialog(QDialog):
                 form.addLayout(content, row, 1)
 
         # Privacy gate
-        privacy_title = QLabel("Privacy")
-        privacy_title.setProperty("role", "muted")
         self.summary_label = QLabel()
         self.summary_label.setWordWrap(True)
         self.review_btn = _link_button("Review…")
@@ -760,6 +786,7 @@ class ExportDialog(QDialog):
         )
         self.consent_check.setChecked(project.consent_confirmed)
         self.guided_btn = QPushButton("Run Guided PHI Review…")
+        self.guided_btn.setProperty("role", "quietAction")
         self.guided_btn.setVisible(not project.phi_review_confirmed)
         self.guided_btn.clicked.connect(self._request_guided_review)
         # Burned-in caption text cannot be covered after export, and it is shown
@@ -775,11 +802,11 @@ class ExportDialog(QDialog):
         details = QVBoxLayout(self.privacy_details)
         details.setContentsMargins(0, 0, 0, 0)
         details.setSpacing(8)
-        for widget in (
-            self.phi_check, self.guided_btn, self.deid_check, self.consent_check,
-            self.caption_check,
-        ):
-            details.addWidget(widget)
+        details.addWidget(self.phi_check)
+        details.addWidget(self.guided_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        details.addWidget(self.deid_check)
+        details.addWidget(self.consent_check)
+        details.addWidget(self.caption_check)
 
         # The audio item warns but never blocks, so it stays visible whenever the
         # export carries audio, even when the three required items are collapsed.
@@ -823,26 +850,64 @@ class ExportDialog(QDialog):
         )
         self.export_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.export_button.setText("Export")
+        self.export_button.setProperty("variant", "primary")
         self.export_button.setDefault(True)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
+        # Keep the case name and actions visible even with every section open.
+        body = QWidget()
+        content = QVBoxLayout(body)
+        content.setContentsMargins(0, 0, 6, 0)
+        content.setSpacing(8)
+        content.addWidget(self._section_heading("Output"))
+        content.addLayout(form)
+        content.addWidget(self._section_heading("Privacy"))
+        content.addWidget(self.privacy_summary)
+        content.addWidget(self.privacy_details)
+        content.addWidget(self.audio_group)
+        content.addWidget(self.suggestions_toggle)
+        content.addWidget(self.suggestions_label)
+        content.addStretch()
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(body)
+        self.scroll.setMinimumHeight(220)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(12)
         layout.addLayout(header)
-        layout.addLayout(form)
-        layout.addWidget(privacy_title)
-        layout.addWidget(self.privacy_summary)
-        layout.addWidget(self.privacy_details)
-        layout.addWidget(self.audio_group)
-        layout.addWidget(self.suggestions_toggle)
-        layout.addWidget(self.suggestions_label)
+        layout.addWidget(self.scroll, 1)
         layout.addWidget(self.buttons)
 
         self._refresh_destination()
         self._refresh_estimate()
         self._refresh_privacy()
+        margins = layout.contentsMargins()
+        width = (
+            margins.left() + body.minimumSizeHint().width()
+            + self.scroll.verticalScrollBar().sizeHint().width() + margins.right()
+        )
+        self.setMinimumWidth(max(600, width))
+        chrome = self.sizeHint().height() - self.scroll.sizeHint().height()
+        height = chrome + body.sizeHint().height()
+        self.resize(self.minimumWidth(), min(height, self.screen().availableGeometry().height() - 80))
+
+    @staticmethod
+    def _section_heading(text: str) -> QWidget:
+        heading = QWidget()
+        row = QHBoxLayout(heading)
+        row.setContentsMargins(0, 2, 0, 0)
+        row.setSpacing(12)
+        label = QLabel(text)
+        label.setProperty("role", "section")
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {styles.BORDER};")
+        row.addWidget(label)
+        row.addWidget(line, 1)
+        return heading
 
     # ── choices ──────────────────────────────────────────────────────────
 
@@ -958,7 +1023,8 @@ class ExportDialog(QDialog):
         opened = self.more_widget.isHidden()
         self.more_widget.setVisible(opened)
         self.more_toggle.setText("More options ▾" if opened else "More options ▸")
-        self.adjustSize()
+        if opened:
+            QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(self.more_widget))
 
     def _toggle_suggestions(self) -> None:
         checked = self.suggestions_label.isHidden()
@@ -966,7 +1032,8 @@ class ExportDialog(QDialog):
         self.suggestions_toggle.setText(
             f"{self._suggestions_title} {'▾' if checked else '▸'}"
         )
-        self.adjustSize()
+        if checked:
+            QTimer.singleShot(0, self, lambda: self.scroll.ensureWidgetVisible(self.suggestions_label))
 
     # ── privacy gate ─────────────────────────────────────────────────────
 
@@ -1044,7 +1111,7 @@ class ExportDialog(QDialog):
             note += " Original operating-room clip audio is being kept."
         self.audio_warning.setText(note)
         # Reviewed audio doesn't need the amber warning anymore.
-        colour = TEXT_MUTED if self.audio_check.isChecked() else ACCENT_AMBER
+        colour = styles.TEXT_MUTED if self.audio_check.isChecked() else styles.ACCENT_AMBER
         self.audio_warning.setStyleSheet(f"color: {colour};")
         self._refresh_estimate()
         self._update_export_enabled()
@@ -1092,7 +1159,7 @@ class ExportHistoryDialog(QDialog):
         self.list_widget.itemDoubleClicked.connect(self._reveal_selected)
 
         self.review_btn = QPushButton("Review video")
-        self.review_btn.setProperty("variant", "cyan")
+        self.review_btn.setProperty("variant", "primary")
         self.review_btn.clicked.connect(self._review_selected)
         self.reveal_btn = QPushButton("Reveal File")
         self.reveal_btn.clicked.connect(self._reveal_selected)
@@ -1129,7 +1196,7 @@ class ExportHistoryDialog(QDialog):
             item = QListWidgetItem(f"{path.name}{missing}\n{when}  •  {label}\n{path.parent}")
             item.setData(Qt.ItemDataRole.UserRole, entry)
             if missing:
-                item.setForeground(QColor(TEXT_MUTED))
+                item.setForeground(QColor(styles.TEXT_MUTED))
             self.list_widget.addItem(item)
         if not self.list_widget.count():
             self.list_widget.addItem("No exports yet — finished exports will appear here.")

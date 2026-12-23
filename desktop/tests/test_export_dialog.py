@@ -11,6 +11,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 from neuroedit_desktop.models import ProjectState, VideoClip, new_id  # noqa: E402
@@ -89,4 +91,21 @@ def test_privacy_guidance_fits_dialog(app):
     assert check.width() >= check.sizeHint().width()
     assert guidance.wordWrap()
     assert guidance.height() >= guidance.heightForWidth(guidance.width())
+    dialog.close()
+
+
+def test_short_export_sheet_keeps_actions_visible_and_checks_reachable(app):
+    dialog = ExportDialog(_project(height=1080))
+    dialog.show()
+    dialog.more_toggle.click()
+    dialog.resize(dialog.minimumWidth(), 425)
+    app.processEvents()
+    assert dialog.scroll.verticalScrollBar().maximum() > 0
+    assert dialog.scroll.horizontalScrollBar().maximum() == 0
+    dialog.deid_check.setFocus()
+    QTest.keyClick(dialog.deid_check, Qt.Key.Key_Tab)
+    app.processEvents()
+    assert not dialog.consent_check.visibleRegion().isEmpty()
+    assert dialog.rect().contains(dialog.buttons.geometry())
+    assert not dialog.export_button.isEnabled()
     dialog.close()

@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 from neuroedit_desktop.models import AudioTrack, ProjectState, TranscriptSegment, new_id
 from neuroedit_desktop.ui.edit_gesture import CommitTextEdit, EditGesture
 from neuroedit_desktop.ui.history import HistoryMixin
-from neuroedit_desktop.ui.styles import TEXT_PRIMARY
+from neuroedit_desktop.ui.styles import set_symbol
 from neuroedit_desktop.ui.timeline_utils import fmt_time, project_end_time
 
 
@@ -79,7 +79,7 @@ class AudioPanel(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setProperty("role", "muted")
         self.timer_label = QLabel("0:00.0")
-        self.timer_label.setStyleSheet(f"font-size: 24px; font-weight: 800; color: {TEXT_PRIMARY};")
+        self.timer_label.setProperty("role", "recordTimer")
 
         self.name_input = QLineEdit()
         self.name_input.setPlaceholderText("Recording name...")
@@ -88,7 +88,8 @@ class AudioPanel(QWidget):
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setEnabled(False)
         self.import_btn = QPushButton("Import Audio")
-        self.import_btn.setProperty("variant", "cyan")
+        self.import_btn.setProperty("role", "quietAction")
+        set_symbol(self.import_btn, "waveform")
         self.record_btn.clicked.connect(self._request_recording)
         self.stop_btn.clicked.connect(self._stop_recording)
         self.import_btn.clicked.connect(self._import_audio)

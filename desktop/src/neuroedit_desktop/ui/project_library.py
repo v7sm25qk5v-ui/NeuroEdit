@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -22,7 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from neuroedit_desktop.models import effective_clip_speed
-from neuroedit_desktop.ui.styles import DANGER, SUCCESS, TEXT_MUTED, TEXT_PRIMARY
+from neuroedit_desktop.ui import styles
+from neuroedit_desktop.ui.branding import _identity_mark_path, _render_svg_pixmap
 
 
 def _clip_source_duration(clip: dict) -> float:
@@ -116,12 +117,6 @@ def _thumbnail_path(project_path: Path) -> Path:
     return project_path.parent / ".neuroedit-thumbnail.jpg"
 
 
-def _make_gray_placeholder(width: int = 160, height: int = 90) -> QPixmap:
-    img = QImage(width, height, QImage.Format.Format_RGB32)
-    img.fill(QColor("#2c3340"))
-    return QPixmap.fromImage(img)
-
-
 class ProjectLibraryDialog(QDialog):
     project_selected = Signal(str)
 
@@ -136,15 +131,12 @@ class ProjectLibraryDialog(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 18, 18, 18)
         layout.setSpacing(10)
 
-        header = QHBoxLayout()
         title = QLabel("Recent Projects")
-        title.setStyleSheet(f"color: {TEXT_PRIMARY}; font-size: 14px; font-weight: 700;")
-        header.addWidget(title)
-        header.addStretch()
-        layout.addLayout(header)
+        title.setProperty("role", "title")
+        layout.addWidget(title)
 
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
@@ -167,22 +159,25 @@ class ProjectLibraryDialog(QDialog):
         self.list_widget = QListWidget()
         self.list_widget.setAlternatingRowColors(False)
         self.list_widget.setSpacing(2)
-        self.list_widget.setIconSize(QSize(160, 90))
+        self._placeholder = _render_svg_pixmap(_identity_mark_path(styles.resolve_theme_mode()), 32)
+        self.list_widget.setIconSize(QSize(32, 32))
         self.list_widget.itemDoubleClicked.connect(self._open_selected)
         self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list_widget.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self.list_widget)
 
         btn_row = QHBoxLayout()
-        btn_row.addStretch()
         self.remove_btn = QPushButton("Remove from List")
+        self.remove_btn.setProperty("role", "quietAction")
         self.remove_btn.clicked.connect(self._remove_selected)
         open_btn = QPushButton("Open")
+        open_btn.setProperty("variant", "primary")
         open_btn.setDefault(True)
         open_btn.clicked.connect(self._open_selected)
         cancel_btn = QPushButton("Cancel")
         cancel_btn.clicked.connect(self.reject)
         btn_row.addWidget(self.remove_btn)
+        btn_row.addStretch()
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(open_btn)
         layout.addLayout(btn_row)
@@ -236,7 +231,6 @@ class ProjectLibraryDialog(QDialog):
 
     def _populate(self, *_args) -> None:
         self.list_widget.clear()
-        placeholder_icon = QPixmap(_make_gray_placeholder())
         entries = self._filtered_sorted_entries()
 
         for entry in entries:
@@ -295,14 +289,13 @@ class ProjectLibraryDialog(QDialog):
 
             item = QListWidgetItem(display)
             item.setData(Qt.ItemDataRole.UserRole, path_str)
-            item.setIcon(QPixmap(placeholder_icon))
+            if self._placeholder is not None:
+                item.setIcon(self._placeholder)
 
-            if meta["ok"] and missing == 0:
-                item.setForeground(QColor(SUCCESS))
-            elif meta["ok"] and missing > 0:
-                item.setForeground(QColor(DANGER))
+            if meta["ok"] and missing > 0:
+                item.setForeground(QColor(styles.DANGER))
             elif not p.exists():
-                item.setForeground(QColor(TEXT_MUTED))
+                item.setForeground(QColor(styles.TEXT_MUTED))
 
             self.list_widget.addItem(item)
 

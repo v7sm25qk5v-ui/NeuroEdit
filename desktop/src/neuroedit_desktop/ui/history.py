@@ -333,7 +333,7 @@ class HistoryMixin:
 
     def _autosave_completed(self, store, revision: int) -> None:
         if self.store is store and self._autosave_revision == revision:
-            self.statusBar().showMessage(f"Autosaved {store.project_path}", 2500)
+            self.statusBar().showMessage("Autosaved", 2500)
             self.dirty = False
             self._autosave_snapshot = None
             self._update_title()

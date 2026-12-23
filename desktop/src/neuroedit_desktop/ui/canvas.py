@@ -28,6 +28,7 @@ from neuroedit_desktop.annotation_label import annotation_label_layout, paint_an
 from neuroedit_desktop.captions import CaptionCue, build_caption_cues, cue_at_time, paint_caption
 from neuroedit_desktop.models import Annotation, ProjectState, new_id
 from neuroedit_desktop.stills import read_upright_image
+from neuroedit_desktop.ui.branding import ApertureMark
 
 
 def _distance_to_segment(
@@ -726,10 +727,23 @@ class VideoGraphicsView(QGraphicsView):
         self.setBackgroundBrush(QBrush(QColor("#000000")))
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.drop_prompt = QLabel("Drop video or images here")
-        self.drop_prompt.setStyleSheet("color: #dedede; background: transparent;")
+        self.drop_prompt = QWidget()
+        self.drop_prompt.setStyleSheet("background: transparent;")
         self.drop_prompt.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        prompt = QVBoxLayout(self.drop_prompt)
+        prompt.setContentsMargins(0, 0, 0, 0)
+        prompt.setSpacing(8)
+        self._drop_logo = ApertureMark(88, "dark", self.drop_prompt)
+        prompt.addWidget(self._drop_logo, alignment=Qt.AlignmentFlag.AlignHCenter)
+        prompt.addSpacing(6)
+        self._drop_title = QLabel("Drop video or images here")
+        self._drop_title.setStyleSheet("color: #f2f5f9; font-size: 20px; font-weight: 600;")
+        prompt.addWidget(self._drop_title, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self._drop_hint = QLabel("Original files stay in their folder.")
+        self._drop_hint.setStyleSheet("color: #b4bcc5; font-size: 13px;")
+        prompt.addWidget(self._drop_hint, alignment=Qt.AlignmentFlag.AlignHCenter)
         preview_layout = QVBoxLayout(self.viewport())
+        preview_layout.setContentsMargins(0, 0, 0, 0)
         preview_layout.addWidget(self.drop_prompt, alignment=Qt.AlignmentFlag.AlignCenter)
         self.drop_prompt.setVisible(not (project.clips or project.slides))
 
@@ -989,8 +1003,22 @@ class VideoGraphicsView(QGraphicsView):
         if pix is not None and self.image_item.isVisible():
             self.image_item.setPixmap(pix)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not event.spontaneous() and self.drop_prompt.isVisible():
+            self._drop_logo.open()
+
+    def set_drop_active(self, active: bool) -> None:
+        """Answer files dragged over an empty project by opening the aperture."""
+        self._drop_title.setText("Release to add" if active else "Drop video or images here")
+        if active:
+            self._drop_logo.open(duration=420)
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        # Keep the drop instruction readable when the timeline is expanded.
+        self._drop_logo.setVisible(self.viewport().height() >= 180)
+        self._drop_hint.setVisible(self.viewport().height() >= 62)
         self._fit()
 
     def _fit(self) -> None:

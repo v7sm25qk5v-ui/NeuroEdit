@@ -6,23 +6,29 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSettings, QThread, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import (
+    QEasingCurve, QEvent, QRectF, QSettings, QThread, QTimer, Qt, QUrl, QVariantAnimation, Signal,
+)
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
 from neuroedit_desktop import diagnostics
 from neuroedit_desktop.models import ProjectState
+from neuroedit_desktop.project_copy import format_bytes
 from neuroedit_desktop.ui import styles as ui_styles
+from neuroedit_desktop.ui.branding import ApertureMark
 from neuroedit_desktop.ui.dialogs import (
     EXPORT_PIXEL_RATE_KEY,
     TRANSCRIPT_REVIEW_KEY,
@@ -51,45 +57,136 @@ EXPORT_TOAST_MS = 10_000
 
 
 class ExportToast(QWidget):
-    """Non-modal export actions that live in the status
-    bar for a few seconds. Never takes focus, never blocks editing."""
+    """Export-complete card that drops in below the Export button for a few
+    seconds. Never takes focus, never blocks editing."""
+
+    SHADOW = 10
 
     show_requested = Signal()
     review_requested = Signal()
     dismissed = Signal()
 
-    def __init__(self, file_name: str, notes: list[str] | None = None) -> None:
-        super().__init__()
+    def __init__(self, output_path: Path, notes: list[str], anchor: QWidget) -> None:
+        """`anchor` is the button the card hangs from, in the same window."""
+        super().__init__(anchor.window())
         self.setObjectName("exportToast")
-        text = f"Exported “{file_name}”"
-        if notes:
-            text += f" · {len(notes)} note{'s' if len(notes) != 1 else ''} in the export report"
-        self.label = QLabel(text)
+        self._anchor = anchor
+        self.mark = ApertureMark(52, ui_styles.resolve_theme_mode(), self)
+        self.label = QLabel()
+        self.label.setProperty("role", "section")
         self.label.setTextFormat(Qt.TextFormat.PlainText)
+        name = self.label.fontMetrics().elidedText(output_path.name, Qt.TextElideMode.ElideMiddle, 220)
+        self.label.setText(f"Exported “{name}”")
+        self.label.setToolTip(output_path.name)
+        details = []
+        try:
+            details.append(format_bytes(output_path.stat().st_size))
+        except OSError:
+            pass
+        details.append(f"Saved in {output_path.parent.name or output_path.parent}")
         if notes:
-            self.label.setToolTip("\n".join(notes))
+            details.append(f"{len(notes)} note{'s' if len(notes) != 1 else ''} in the export report")
+        self.detail = QLabel(" · ".join(details))
+        self.detail.setProperty("role", "muted")
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setToolTip("\n".join(notes))
         self.review_button = QPushButton("Review video")
-        self.review_button.setProperty("variant", "cyan")
+        self.review_button.setProperty("variant", "primary")
         self.review_button.clicked.connect(self.review_requested)
         self.show_button = QPushButton("Show in Finder" if sys.platform == "darwin" else "Show in folder")
         self.show_button.setFlat(True)
+        self.show_button.setProperty("role", "quietAction")
         self.show_button.clicked.connect(self.show_requested)
         self.close_button = QPushButton("×")
         self.close_button.setFlat(True)
-        self.close_button.setFixedWidth(24)
+        self.close_button.setProperty("role", "iconButton")
+        self.close_button.setFixedSize(28, 28)
+        self.close_button.setAccessibleName("Dismiss")
         self.close_button.setToolTip("Dismiss")
         self.close_button.clicked.connect(self.dismissed)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(self.review_button)
+        actions.addWidget(self.show_button)
+        actions.addStretch(1)
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        text.addWidget(self.label)
+        text.addWidget(self.detail)
+        text.addSpacing(8)
+        text.addLayout(actions)
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 0, 0, 0)
-        row.setSpacing(4)
-        row.addWidget(self.label)
-        row.addWidget(self.review_button)
-        row.addWidget(self.show_button)
-        row.addWidget(self.close_button)
+        edge = self.SHADOW
+        row.setContentsMargins(edge + 16, edge + 14, edge + 8, edge + 14)
+        row.setSpacing(14)
+        row.addWidget(self.mark, alignment=Qt.AlignmentFlag.AlignTop)
+        row.addLayout(text)
+        row.addWidget(self.close_button, alignment=Qt.AlignmentFlag.AlignTop)
+        opacity = QGraphicsOpacityEffect(self)
+        opacity.setEnabled(False)
+        self.setGraphicsEffect(opacity)
+        self._entrance = QVariantAnimation(self)
+        self._entrance.setDuration(240)
+        self._entrance.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._entrance.setStartValue(0.0)
+        self._entrance.setEndValue(1.0)
+        self._entrance.valueChanged.connect(self._enter)
+        self._entrance.finished.connect(lambda: opacity.setEnabled(False))
+        self.window().installEventFilter(self)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.dismissed)
         self._timer.start(EXPORT_TOAST_MS)
+
+    def present(self) -> None:
+        self._place()
+        self.show()
+        self.raise_()
+        if ui_styles.motion_enabled(self):
+            self.graphicsEffect().setEnabled(True)
+            self._entrance.start()
+        self.mark.open()
+
+    def _place(self, lift: float = 0.0) -> None:
+        self.adjustSize()
+        window = self.window()
+        corner = self._anchor.mapTo(window, self._anchor.rect().bottomRight())
+        # The header scrolls in a narrow window, so keep the card inside it.
+        right = min(corner.x(), window.width() - 14) + self.SHADOW
+        self.move(max(0, right - self.width()), round(corner.y() + 8 - self.SHADOW - lift))
+
+    def _enter(self, progress: float) -> None:
+        self.graphicsEffect().setOpacity(progress)
+        self._place(lift=12 * (1 - progress))
+
+    def eventFilter(self, _watched, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Resize:
+            self._place()
+        return False
+
+    # Reading the card or reaching for a button should not race the timer.
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._timer.start(EXPORT_TOAST_MS)
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        card = QRectF(self.rect()).adjusted(self.SHADOW, self.SHADOW, -self.SHADOW, -self.SHADOW)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 4))
+        for spread in range(self.SHADOW, 0, -1):
+            painter.drawRoundedRect(
+                card.adjusted(-spread, 2 - spread, spread, min(spread + 2, self.SHADOW)),
+                12 + spread, 12 + spread,
+            )
+        painter.setPen(QPen(QColor(ui_styles.BORDER_BRIGHT), 1))
+        painter.setBrush(QColor(ui_styles.BG_CARD))
+        painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
 
 
 class ExportWorkflowMixin:
@@ -276,17 +373,12 @@ class ExportWorkflowMixin:
             button.setToolTip("")
             return
         fraction = max(0.0, min(1.0, percent / 100))
-        accent = QColor(ui_styles.ACCENT_EMERALD)
-
-        def rgba(alpha: int) -> str:
-            return f"rgba({accent.red()}, {accent.green()}, {accent.blue()}, {alpha})"
-
-        fill, rest = rgba(90), rgba(30)
+        fill, rest = ui_styles.ACCENT_CLINICAL, ui_styles.PRIMARY
         edge = min(1.0, fraction + 0.002)
         rule = (
             "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
             f"stop:0 {fill}, stop:{fraction:.3f} {fill}, stop:{edge:.3f} {rest}, stop:1 {rest}); "
-            f"border-color: {rgba(115)}; color: {accent.name()};"
+            f"border-color: {rest};"
         )
         button.setStyleSheet(f"QPushButton, QPushButton:hover {{ {rule} }}")
         button.setMinimumWidth(210)
@@ -423,18 +515,18 @@ class ExportWorkflowMixin:
 
     def _show_export_toast(self, output_path: Path, notes: list[str]) -> None:
         self._dismiss_export_toast()
-        toast = ExportToast(output_path.name, notes)
+        toast = ExportToast(output_path, notes, self.export_btn)
         toast.review_requested.connect(lambda: self._review_export(output_path, self))
         toast.show_requested.connect(lambda: self._reveal_path(output_path))
         toast.dismissed.connect(self._dismiss_export_toast)
-        self.statusBar().addPermanentWidget(toast)
+        toast.present()
         self._export_toast = toast
 
     def _dismiss_export_toast(self) -> None:
         toast = getattr(self, "_export_toast", None)
         self._export_toast = None
         if toast is not None:
-            self.statusBar().removeWidget(toast)
+            toast.hide()
             toast.deleteLater()
 
     @staticmethod
