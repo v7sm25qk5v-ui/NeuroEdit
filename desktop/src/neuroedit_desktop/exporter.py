@@ -458,7 +458,13 @@ class ProjectExporter:
             friendly = _error_from_oserror(exc, output_path.parent)
             if friendly is None:
                 raise
-            raise friendly from exc
+            try:
+                raise friendly from exc
+            finally:
+                # Its traceback holds this frame. A name here would close a loop
+                # that keeps the export worker alive until some later thread
+                # happens to collect it.
+                del friendly
         finally:
             self.project.invalidate_playback()
             self._release_captures()
@@ -1218,12 +1224,21 @@ class ProjectExporter:
         def byte_size(item: np.ndarray | QImage) -> int:
             return item.sizeInBytes() if isinstance(item, QImage) else item.nbytes
 
+        # A phone photo alone can exceed the budget. Keep the newest one anyway,
+        # beside the smaller images, or both would be decoded for every frame.
         size = byte_size(image)
-        if size > self._IMAGE_CACHE_BYTES:
-            return
-        remaining = sum(byte_size(item) for item in cache.values())
-        while remaining + size > self._IMAGE_CACHE_BYTES or len(cache) >= self._IMAGE_CACHE_ITEMS:
-            remaining -= byte_size(cache.pop(next(iter(cache))))
+        large = size > self._IMAGE_CACHE_BYTES
+        rivals = [
+            key for key, item in cache.items()
+            if (byte_size(item) > self._IMAGE_CACHE_BYTES) == large
+        ]
+        remaining = sum(byte_size(cache[key]) for key in rivals)
+        while rivals and (
+            large
+            or remaining + size > self._IMAGE_CACHE_BYTES
+            or len(cache) >= self._IMAGE_CACHE_ITEMS
+        ):
+            remaining -= byte_size(cache.pop(rivals.pop(0)))
         cache[path] = image
 
     def _read_overlay_image(self, path: str, label: str) -> QImage:

@@ -156,6 +156,7 @@ class MediaExplorerPanel(QWidget):
         self.clip_list = QListWidget()
         self.clip_list.setObjectName("mediaClips")
         self.clip_list.itemDoubleClicked.connect(self._clip_activated)
+        self._clip_rows: list[tuple[str, str, str]] = []
 
         select_clip = QPushButton("Jump to Selected Clip")
         select_clip.clicked.connect(self._select_current_clip)
@@ -231,18 +232,33 @@ class MediaExplorerPanel(QWidget):
 
     def refresh(self) -> None:
         selected = self.project.active_clip_id
-        self.clip_list.clear()
-        for clip in sorted(self.project.clips, key=lambda c: c.start_time):
-            end = clip.start_time + clip.display_duration
-            item = QListWidgetItem(
-                f"{clip.name}\n{fmt_time(clip.start_time)} - {fmt_time(end)}"
-                f"  ({fmt_time(clip.display_duration)})"
+        rows = [
+            (
+                clip.id,
+                f"{clip.name}\n{fmt_time(clip.start_time)}"
+                f" - {fmt_time(clip.start_time + clip.display_duration)}"
+                f"  ({fmt_time(clip.display_duration)})",
+                clip.path,
             )
-            item.setToolTip(clip.path)
-            item.setData(Qt.ItemDataRole.UserRole, clip.id)
-            self.clip_list.addItem(item)
-            if clip.id == selected:
-                self.clip_list.setCurrentItem(item)
+            for clip in sorted(self.project.clips, key=lambda c: c.start_time)
+        ]
+        # Most refreshes change no clip. Rebuilding would measure every row again.
+        if rows != self._clip_rows:
+            self._clip_rows = rows
+            self.clip_list.clear()
+            for clip_id, text, path in rows:
+                item = QListWidgetItem(text)
+                item.setToolTip(path)
+                item.setData(Qt.ItemDataRole.UserRole, clip_id)
+                self.clip_list.addItem(item)
+        else:
+            # Recount the visible rows if the horizontal scrollbar just appeared.
+            self.clip_list.updateGeometries()
+        self.clip_list.setCurrentRow(
+            next((row for row, (clip_id, *_) in enumerate(rows) if clip_id == selected), -1)
+        )
+        if self.clip_list.isVisible() and self.clip_list.currentItem() is not None:
+            self.clip_list.scrollToItem(self.clip_list.currentItem())
         # Give the first three clips room before the list needs its own scrollbar.
         rows = min(3, self.clip_list.count())
         for widget in self._clip_section:
@@ -444,6 +460,7 @@ class TimelineCanvas(QWidget):
             self._thumbnails.clear()
             self._waveforms.clear()
             self._filmstrip_key = None
+            self._static_cache_key = None
             self._stop_scrub()
             self._drag = None
             self._drag_start_state = None
@@ -453,7 +470,6 @@ class TimelineCanvas(QWidget):
         self.project = project
         self._waveforms.set_tracks(project.audio_tracks)
         self._prune_selection()
-        self._static_cache_key = None
         self.refresh_geometry()
         self.update()
 
@@ -543,7 +559,7 @@ class TimelineCanvas(QWidget):
                 for c in p.clips
             ),
             tuple(
-                (t.id, t.start_time, t.duration, t.name)
+                (t.id, t.path, t.start_time, t.duration, t.name)
                 for t in p.audio_tracks
             ),
             tuple(
@@ -2391,6 +2407,7 @@ class SlidePreview(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.slide: Slide | None = None
+        self._image: tuple[tuple[str, int, int], QPixmap] | None = None  # last picture decoded
         self.setMinimumHeight(120)
 
     def set_slide(self, slide: Slide | None) -> None:
@@ -2422,8 +2439,18 @@ class SlidePreview(QWidget):
             painter.drawRoundedRect(rect, 12, 12)
         image_path = getattr(self.slide, "image_path", None)
         if image_path:
-            pix = QPixmap(image_path)
-            if not pix.isNull():
+            # A phone photo takes ~60 ms to decode, and this repaints on every
+            # keystroke and scroll step. Reread it only if the file changed.
+            try:
+                info = os.stat(image_path)
+            except OSError:
+                self._image = None
+            else:
+                key = (image_path, info.st_mtime_ns, info.st_size)
+                if self._image is None or self._image[0] != key:
+                    self._image = (key, QPixmap(image_path))
+            if self._image is not None and not self._image[1].isNull():
+                pix = self._image[1]
                 painter.drawPixmap(rect, pix, QRectF(pix.rect()))
         painter.setPen(QColor(self.slide.text_color))
         title_rect = rect.adjusted(16, 16, -16, -rect.height() / 2)

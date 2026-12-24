@@ -1,8 +1,13 @@
 """Source timing shared by import, preview, relinking and export."""
 from __future__ import annotations
 
+import ctypes
+import importlib.util
 import math
+import os
 import subprocess
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,7 +45,35 @@ class VideoProbe:
         return cls(int(count), int(width), int(height), fps)
 
 
+_cv2_load_lock = threading.Lock()
+
+
+def preload_cv2() -> None:
+    """Load OpenCV's libraries without the GIL, for a worker about to import cv2.
+
+    macOS verifies about 100 MB of libraries on the first load, which can take
+    seconds, and `import cv2` holds the GIL (so freezes the window) meanwhile.
+    Calling dlopen as a foreign function releases it; `ctypes.CDLL(path)` does not.
+    """
+    if sys.platform != "darwin" or "cv2" in sys.modules:
+        return
+    # One thread at a time: a second one would wait inside the loader with the GIL.
+    with _cv2_load_lock:
+        if "cv2" in sys.modules:
+            return
+        try:
+            spec = importlib.util.find_spec("cv2")
+            dlopen = ctypes.CDLL(None).dlopen
+            dlopen.argtypes, dlopen.restype = [ctypes.c_char_p, ctypes.c_int], ctypes.c_void_p
+            for folder in spec.submodule_search_locations or ():
+                for library in Path(folder).glob("cv2*.so"):
+                    dlopen(os.fsencode(library), os.RTLD_NOW)
+        except Exception:  # noqa: BLE001 - only a head start; the import reports problems
+            pass
+
+
 def probe_video(path: Path) -> VideoProbe | None:
+    preload_cv2()
     try:
         import cv2
     except ImportError:

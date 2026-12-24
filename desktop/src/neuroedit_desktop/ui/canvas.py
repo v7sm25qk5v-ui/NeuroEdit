@@ -54,6 +54,9 @@ class AnnotationGraphicsItem(QGraphicsObject):
     # frame (~8 MB each at 1080p); an unbounded cache pins gigabytes on long
     # propagations. 48 frames ≈ 24 s of lookback at the 2 Hz sample rate.
     _MASK_CACHE_LIMIT = 48
+    # Ceiling for each pixmap cache. Room for all 48 masks at 1080p, but not
+    # for 48 at 4K (1.5 GB) or for every phone photo in a case.
+    _PIXMAP_CACHE_BYTES = 400 * 1024 * 1024
 
     def __init__(self, project: ProjectState, video_item: QGraphicsVideoItem) -> None:
         super().__init__()
@@ -82,6 +85,17 @@ class AnnotationGraphicsItem(QGraphicsObject):
             if not any(slide.id == slide_id for slide in project.slides):
                 self._selected_slide_region = None
         self.update()
+
+    def _make_room(self, cache: dict[str, QPixmap], pix: QPixmap) -> None:
+        if pix.isNull():
+            return  # A missing file is retried on every paint; it must not evict.
+
+        def size(item: QPixmap) -> int:
+            return item.width() * item.height() * item.depth() // 8
+
+        total = size(pix) + sum(size(item) for item in cache.values())
+        while cache and (total > self._PIXMAP_CACHE_BYTES or len(cache) >= self._MASK_CACHE_LIMIT):
+            total -= size(cache.pop(next(iter(cache))))
 
     def invalidate_mask_cache(self, path: str | None = None) -> None:
         if path is None:
@@ -128,13 +142,11 @@ class AnnotationGraphicsItem(QGraphicsObject):
                 pix = self._mask_cache.pop(mask_path, None)
                 if pix is None:
                     pix = QPixmap(mask_path)
-                if not pix.isNull():
-                    # Re-insert on use → dict order doubles as LRU order.
-                    self._mask_cache[mask_path] = pix
-                    while len(self._mask_cache) > self._MASK_CACHE_LIMIT:
-                        self._mask_cache.pop(next(iter(self._mask_cache)))
+                    self._make_room(self._mask_cache, pix)
                 if pix.isNull():
                     continue
+                # Re-insert on use → dict order doubles as LRU order.
+                self._mask_cache[mask_path] = pix
                 painter.setOpacity(max(0.05, min(1.0, ann.opacity)))
                 painter.drawPixmap(QRectF(0, 0, w, h), pix, QRectF(pix.rect()))
                 painter.setOpacity(1.0)
@@ -528,12 +540,12 @@ class AnnotationGraphicsItem(QGraphicsObject):
 
         image_path = getattr(slide, "image_path", None)
         if image_path:
-            pix = self._slide_image_cache.get(image_path)
+            pix = self._slide_image_cache.pop(image_path, None)
             if pix is None:
                 pix = QPixmap(image_path)
-                if not pix.isNull():
-                    self._slide_image_cache[image_path] = pix
-            if pix is not None and not pix.isNull():
+                self._make_room(self._slide_image_cache, pix)
+            if not pix.isNull():
+                self._slide_image_cache[image_path] = pix
                 source_w, source_h = pix.width(), pix.height()
                 scale = min(w / source_w, h / source_h)
                 target_w = source_w * scale

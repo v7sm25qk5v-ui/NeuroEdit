@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -591,7 +593,19 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def _apply_theme_mode(self, mode: ui_styles.ThemeMode) -> None:
         app = QApplication.instance()
         if app is not None:
-            ui_styles.apply_app_style(app, mode)
+            # A restyle sends tens of thousands of events, none of them input.
+            app.removeEventFilter(self)
+            # Each list would otherwise measure all its rows several times.
+            lists = self.findChildren(QListWidget)
+            for widget in lists:
+                widget.setUniformItemSizes(True)
+            try:
+                ui_styles.apply_app_style(app, mode)
+            finally:
+                app.installEventFilter(self)
+                for widget in lists:
+                    widget.setUniformItemSizes(False)
+                    widget.scheduleDelayedItemsLayout()
         self._sync_imported_theme_tokens()
         self._restyle_theme_widgets()
         self.refresh()
@@ -2350,7 +2364,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         worker.status.connect(progress.setLabelText)
         worker.finished.connect(self._finish_media_import)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
         thread.finished.connect(self._media_import_thread_finished)
         progress.show()
         thread.start()
@@ -2367,7 +2380,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         thread = self._import_thread
         thread.wait()  # finished may precede native thread-local cleanup
         self._import_thread = None
-        self._import_worker = None
+        self._import_worker = None  # destroys the worker here, not on its own thread
         thread.deleteLater()
 
     def _finish_media_import(self, results, cancelled: bool) -> None:
@@ -2783,6 +2796,10 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         checked = {}
 
         def scan() -> None:
+            # The first OpenCV load competes with the window for the system
+            # loader, so let a newly shown window paint before starting it.
+            if "cv2" not in sys.modules and cancel.wait(0.15):
+                return
             with diagnostics.timed("startup_media_check", sources=len(sources)):
                 for source, clip in sources.items():
                     if cancel.is_set():

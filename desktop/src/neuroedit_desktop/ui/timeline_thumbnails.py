@@ -1,6 +1,7 @@
 """Small, on-demand filmstrip images. Decode off the GUI thread and keep no files."""
 from __future__ import annotations
 
+import os
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -10,13 +11,15 @@ from time import monotonic
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from neuroedit_desktop.video_probe import FrameReader, VideoProbe
+from neuroedit_desktop.video_probe import FrameReader, VideoProbe, preload_cv2
 
 ThumbnailKey = tuple[str, int]
 _CACHE_SIZE = 192
 _CACHE_SECONDS = 45
 MAX_VISIBLE_THUMBNAILS = 96
 _BATCH_SIZE = 6
+# Decode faster without crowding playback off a small laptop's cores.
+_DECODE_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
 _POLL_MS = 12
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="timeline-thumbnails")
 _running_decode: Future | None = None
@@ -25,13 +28,14 @@ _running_decode: Future | None = None
 def _decode_thumbnails(path: str, times_ms: list[int], stop: Event) -> dict[int, QImage]:
     if stop.is_set() or not Path(path).is_file():
         return {}
+    preload_cv2()
     import cv2
 
     cap = cv2.VideoCapture()
     frames = {}
     try:
         if not cap.open(path, cv2.CAP_FFMPEG, [
-            cv2.CAP_PROP_N_THREADS, 1,
+            cv2.CAP_PROP_N_THREADS, _DECODE_THREADS,
             cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 800,
             cv2.CAP_PROP_READ_TIMEOUT_MSEC, 800,
         ]):
@@ -82,9 +86,13 @@ class TimelineThumbnails(QObject):
         if entry is not None and entry[0] > monotonic():
             self._cache.move_to_end(key)
             return entry[1]
-        if entry is not None and not self._timer.isActive():
+        if entry is None:
+            return None
+        if not self._timer.isActive():
             self._timer.start(0)
-        return None
+        # Keep showing the old still while its replacement is decoded, or the
+        # strip would go blank every time its entries expire during playback.
+        return entry[1]
 
     def show(self, keys: list[ThumbnailKey]) -> None:
         if not keys:
@@ -120,16 +128,20 @@ class TimelineThumbnails(QObject):
             if self._accept_active:
                 frames = future.result()
                 exp = monotonic() + _CACHE_SECONDS
+                changed = False
                 for key in keys:
                     if key in self._wanted:
                         # A cancelled batch may have decoded only some of its
                         # frames. Let the visible strip retry the others.
                         if not stop.is_set() or key[1] in frames:
+                            old = self._cache.get(key, (0, None))[1]
                             self._cache[key] = exp, frames.get(key[1])
+                            # A file that can no longer be read loses its still.
+                            changed |= key[1] in frames or old is not None
                             self._cache.move_to_end(key)
                 while len(self._cache) > _CACHE_SIZE:
                     self._cache.popitem(last=False)
-                if any(key in self._wanted and key[1] in frames for key in keys):
+                if changed:
                     self.changed.emit()
 
         now = monotonic()

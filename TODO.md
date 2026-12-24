@@ -506,7 +506,9 @@ the 2026-11-13 reorder-replacement item above. The import path
 (`insert_clips_at`, `_timeline_time_at_drop`, `_finish_media_import`) runs once
 per import — not a hot path, no findings. One perf finding on the drag hot path:
 
-- [ ] **Clip-reorder preview recomputes the storyline (`_reserved_gaps` →
+- [ ] **(Measured 2026-12-23: under 1 ms at normal size, 67–69 ms per move only when
+  dragging the first of 300 clips to the end. Low priority.)**
+  **Clip-reorder preview recomputes the storyline (`_reserved_gaps` →
   `storyline_slides` → `storyline_order`) O(n) times per drag mouse-move.**
   `TimelineCanvas._preview_clip_move` (`ui/editor_panels.py:1181`) fires from
   `mouseMoveEvent` on every pointer move during a clip drag and calls

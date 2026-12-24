@@ -125,7 +125,7 @@ class SamWorkflowMixin:
             thread_attr = f"_sam_{job}_thread"
             if getattr(self, thread_attr, None) is thread:
                 setattr(self, thread_attr, None)
-                setattr(self, f"_sam_{job}_worker", None)
+                setattr(self, f"_sam_{job}_worker", None)  # destroyed here, on the GUI thread
                 break
 
     def _load_sam_backend(self) -> None:
@@ -146,7 +146,6 @@ class SamWorkflowMixin:
         self._sam_probe_worker.finished.connect(self._on_sam_probe_finished)
         self._sam_probe_worker.finished.connect(self._sam_probe_thread.quit)
         self._sam_probe_thread.finished.connect(self._sam_thread_finished)
-        self._sam_probe_thread.finished.connect(self._sam_probe_worker.deleteLater)
         self._sam_probe_thread.finished.connect(self._sam_probe_thread.deleteLater)
         self._sam_probe_thread.start()
 
@@ -231,7 +230,6 @@ class SamWorkflowMixin:
         self._sam_download_worker.finished.connect(self._on_sam_download_finished)
         self._sam_download_worker.finished.connect(self._sam_download_thread.quit)
         self._sam_download_thread.finished.connect(self._sam_thread_finished)
-        self._sam_download_thread.finished.connect(self._sam_download_worker.deleteLater)
         self._sam_download_thread.finished.connect(self._sam_download_thread.deleteLater)
         self._sam_download_thread.start()
 
@@ -350,7 +348,6 @@ class SamWorkflowMixin:
         self._sam_segment_worker.finished.connect(self._on_segment_finished)
         self._sam_segment_worker.finished.connect(self._sam_segment_thread.quit)
         self._sam_segment_thread.finished.connect(self._sam_thread_finished)
-        self._sam_segment_thread.finished.connect(self._sam_segment_worker.deleteLater)
         self._sam_segment_thread.finished.connect(self._sam_segment_thread.deleteLater)
         self._sam_segment_thread.start()
 
@@ -565,7 +562,6 @@ class SamWorkflowMixin:
         self._sam_propagation_worker.finished.connect(self._on_propagation_finished)
         self._sam_propagation_worker.finished.connect(self._sam_propagation_thread.quit)
         self._sam_propagation_thread.finished.connect(self._sam_thread_finished)
-        self._sam_propagation_thread.finished.connect(self._sam_propagation_worker.deleteLater)
         self._sam_propagation_thread.finished.connect(self._sam_propagation_thread.deleteLater)
         self._sam_propagation_thread.start()
 

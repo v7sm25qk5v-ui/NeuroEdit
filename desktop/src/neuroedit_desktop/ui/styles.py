@@ -858,7 +858,10 @@ def apply_app_style(app: QApplication, mode: ThemeMode | None = None) -> Resolve
     tokens = THEMES[resolved]
     _apply_tokens(tokens)
 
-    app.setStyle("Fusion")
+    # Setting the same style again restyles every widget before the new
+    # stylesheet restyles them all once more.
+    if not app.styleSheet():
+        app.setStyle("Fusion")
     app.setFont(_ui_font())
 
     palette = QPalette()

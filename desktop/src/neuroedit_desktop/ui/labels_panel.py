@@ -107,6 +107,7 @@ class LabelsPanel(QWidget):
         # Spinbox and slider edits mutate the annotation live; one undo step per gesture.
         self.gesture = EditGesture(self)
         self.list_widget = QListWidget()
+        self._rows: list[tuple[str, str]] | None = None
         self.list_widget.itemDoubleClicked.connect(self._seek_item)
         self.list_widget.currentItemChanged.connect(self._commit_before_selection)
         self.list_widget.currentItemChanged.connect(self._load_selected)
@@ -309,13 +310,23 @@ class LabelsPanel(QWidget):
     def refresh(self) -> None:
         self._refreshing = True
         selected_id = self.project.selected_annotation_id or self._selected_id()
-        self.list_widget.clear()
-        for ann in self.project.annotations:
-            item = QListWidgetItem(self._row_text(ann))
-            item.setData(Qt.ItemDataRole.UserRole, ann.id)
-            self.list_widget.addItem(item)
-            if ann.id == selected_id:
-                self.list_widget.setCurrentItem(item)
+        rows = [(ann.id, self._row_text(ann)) for ann in self.project.annotations]
+        # Most refreshes change no label. Rebuilding would measure every row again.
+        if rows != self._rows:
+            self._rows = rows
+            self.list_widget.clear()
+            for ann_id, text in rows:
+                item = QListWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, ann_id)
+                self.list_widget.addItem(item)
+        else:
+            # Recount the visible rows if the horizontal scrollbar just appeared.
+            self.list_widget.updateGeometries()
+        self.list_widget.setCurrentRow(
+            next((row for row, (ann_id, _) in enumerate(rows) if ann_id == selected_id), -1)
+        )
+        if self.list_widget.isVisible() and self.list_widget.currentItem() is not None:
+            self.list_widget.scrollToItem(self.list_widget.currentItem())
         self._refreshing = False
         self._load_selected()
 
@@ -330,6 +341,7 @@ class LabelsPanel(QWidget):
         item = self.list_widget.currentItem()
         if item is not None and item.data(Qt.ItemDataRole.UserRole) == annotation.id:
             item.setText(self._row_text(annotation))
+            self._rows = None
 
     def set_selected_annotation(self, ann_id: str | None) -> None:
         if ann_id != self._selected_id():

@@ -148,6 +148,15 @@ waiting on them one at a time.
   seconds to the SAM panel status — this is what proves the app is alive
   during the cold start.
 
+- Workers are destroyed only on the GUI thread, after their `QThread` has
+  stopped (`_export_thread_finished`, `_media_import_thread_finished`,
+  `_sam_thread_finished`). Never connect a worker's `deleteLater` to its own
+  `finished` or its thread's `finished`: Qt then deletes it on the worker thread
+  while Python drops it on the GUI thread, which crashed exports.
+- A worker thread that may be the first to import OpenCV calls
+  `video_probe.preload_cv2()` first. A plain `import cv2` holds the GIL for
+  seconds on the first launch after an install and freezes the window.
+
 ### Rendering pipeline (the part that bites macOS newcomers)
 
 A widget-on-top-of-`QVideoWidget` overlay is **broken on macOS Metal** —
@@ -624,7 +633,9 @@ Other PHI safeguards:
     key each paint, but the benchmark measured the whole playhead repaint at
     0.16 ms with 720 cuts / 1,200 annotations / 40 slides — so the per-tick
     fingerprint build is proven cheap. `_annotation_lanes`, `_slide_lanes`, and
-    `_slide_lane_count` are memoized on geometry signatures. This is the §44/§45
+    `_slide_lane_count` are memoized on geometry signatures. `set_project` keeps
+    the pixmap when the project object is unchanged, so anything new drawn on the
+    static layer must also be added to `_static_fingerprint`. This is the §44/§45
     repaint-reduction work — do not re-flag timeline paint (or the per-tick
     `_static_fingerprint` rebuild) as per-tick scan cost.
   - `VideoGraphicsView._video_frame_changed` (`ui/canvas.py`) copies each decoded
@@ -695,6 +706,7 @@ Other PHI safeguards:
   - Export image caches (NeuroEdit 1.3.0, `exporter.py`): `_image_cache` (still
     RGB buffers) and `_qt_image_cache` (overlay/mask `QImage`s) are LRUs sharing a
     32 MiB / `_IMAGE_CACHE_ITEMS` bound each, keyed by path, cleared on teardown.
+    One picture over that budget (a 12 MP photo) is kept beside the smaller ones.
     `_read_overlay_image` serves overlay-image and mask decodes from `_qt_image_cache`;
     `_video_states[path]` holds one `FrameReader` per source. This closed the
     per-frame mask-decode item.

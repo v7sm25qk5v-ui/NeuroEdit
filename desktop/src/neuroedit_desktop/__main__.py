@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 import time
@@ -92,7 +93,33 @@ def _choose_first_run_theme(app: QApplication) -> ThemeMode:
     return mode
 
 
+def _connect_audio_in_background() -> None:
+    """Open the CoreAudio connection while Python loads the editor.
+
+    The first audio call in a process waits about 75 ms on the system audio
+    service. Asking for the size of the device list here gets that wait out of
+    the way before the players are built. No Qt objects are created off-thread.
+    """
+    if sys.platform != "darwin":
+        return
+
+    def connect() -> None:
+        try:
+            core_audio = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+            # kAudioObjectSystemObject, {kAudioHardwarePropertyDevices, global scope, main element}
+            address = (ctypes.c_uint32 * 3)(0x64657623, 0x676C6F62, 0)
+            size = ctypes.c_uint32(0)
+            core_audio.AudioObjectGetPropertyDataSize(
+                ctypes.c_uint32(1), address, ctypes.c_uint32(0), None, ctypes.byref(size)
+            )
+        except Exception:  # noqa: BLE001 - only a head start; Qt connects by itself
+            pass
+
+    threading.Thread(target=connect, name="audio-connect", daemon=True).start()
+
+
 def main() -> int:
+    _connect_audio_in_background()
     # Render crisply at fractional Windows display scaling (125%/150%) instead of
     # rounding the scale factor, which otherwise overflows fixed-size layouts.
     QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -134,7 +161,11 @@ def main() -> int:
 
 
 def _sweep_export_temp_in_background() -> None:
-    """Remove export temp folders a crash left behind, off the UI thread."""
+    """Remove export temp folders a crash left behind, off the UI thread.
+
+    Importing the exporter (and numpy) holds the GIL, so wait until the window
+    has painted and settled.
+    """
 
     def sweep() -> None:
         try:
@@ -144,7 +175,10 @@ def _sweep_export_temp_in_background() -> None:
         except Exception:  # noqa: BLE001 - housekeeping must never disturb startup
             pass
 
-    threading.Thread(target=sweep, name="export-temp-sweep", daemon=True).start()
+    timer = threading.Timer(5.0, sweep)
+    timer.name = "export-temp-sweep"
+    timer.daemon = True
+    timer.start()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,67 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-23 — Export crash fixed and speed work, prepared as 1.3.0 alpha 4 (on `436ac11`)
+
+[Release notes](desktop/docs/releases/v1.3.0-alpha.4.md). Alpha 2 and alpha 3 have the crash and the old speed. Features, appearance, saved files and exported video are unchanged. Paths are under `desktop/src/neuroedit_desktop/`.
+
+**Crash as an export ends (in alpha 2 and alpha 3)**
+- Cause: `ui/export_workflow.py` let Qt delete `ExportWorker` on its own thread while the main thread dropped the last Python reference. Both tore down the same object, which crashed or froze the app.
+- Fix: `thread.worker` holds the worker until `_export_thread_finished` runs on the main thread after the thread has stopped. Media import (`ui/main_window.py`) and the four SAM workers (`ui/sam_workflow.py`) follow the same rule.
+- Second path, found in review: after a full disk or a permission error, `exporter.py` kept the new exception in a local name. That made a reference loop that kept the worker alive until any thread's garbage collection destroyed it. `export()` now deletes the name.
+- Evidence: teardown stress crashed 11 of 36 runs at `bff04c0` and 0 of 48 now. Disk-full stress with forced garbage collection crashed 20 of 24 runs without the second fix and 0 of 24 with it.
+
+**Speed (old code against this code, same Mac, run from source)**
+
+| | Before | After |
+|---|---|---|
+| First launch after an install, restoring a case (new OpenCV copy each run, 2 runs) | window frozen 4.5–6.0 s | longest stall 12–25 ms |
+| First video import into an empty case (same simulation, checked before the review fixes) | frozen 7.2–7.4 s | 6–10 ms |
+| Window shown, 60 clips: offscreen / native Mac window | 424 / 559 ms | 356 / 497 ms |
+| Export, 10 s case with two 12 MP photos, 1080p | 11.0 s | 2.3 s |
+| Typing on a slide with a 12 MP photo (measured on that change alone) | 56–59 ms | about 3 ms |
+| Filmstrip of 24 stills (that change alone) | 6.0–6.3 s | 2.1 s |
+| Select a label / refresh / theme switch (60 clips, 200 labels) | 21.5 / 14.5–18.3 / 265 ms | 6.6 / 5.7 / 144 ms |
+| Memory with 4K masks and 16 photo slides (that change alone, one run) | 2,644 MB | 1,180 MB |
+
+Scrolling, seeking, trimming and clip dragging did not change. An edit or undo went from about 22 to 19 ms.
+
+- `video_probe.py` `preload_cv2()`: loads OpenCV's libraries through a foreign `dlopen` call, which releases the GIL. `import cv2` and `ctypes.CDLL(path)` hold it while macOS verifies about 100 MB. The restored-media scan first waits 150 ms so the window can paint; without that wait the freeze returns. macOS only.
+- `__main__.py`: opens the CoreAudio connection on a thread while the editor loads. The leftover-export sweep now runs 5 s after launch.
+- `exporter.py` `_remember_image`: keeps one picture larger than the 32 MiB budget beside the smaller ones. It used to be decoded again for every frame.
+- `ui/editor_panels.py`, `ui/labels_panel.py`: the drawn timeline and the media and label lists are reused until something they show changes. `SlidePreview` keeps its last picture, keyed by path, modified time and size.
+- `ui/timeline_thumbnails.py`: up to 4 decoder threads (half the cores). An expired still stays until its replacement arrives, or clears if the file can no longer be read.
+- `ui/canvas.py`: mask and slide picture caches are limited to 400 MiB each, oldest out first.
+- `ui/main_window.py`, `ui/styles.py`: a theme switch no longer resets the style twice or filters its own events.
+
+**Verified**
+- Ruff clean. Full suite: 1,092 passed, 0 failed (macOS, Python 3.13, offscreen). New tests are in `tests/test_speed_caches.py` and `tests/test_export_workflow.py`. They fail on the old code, except the theme-switch one, which guards the new code only.
+- Mixed export at 640 × 360 and 1920 × 1080: all 300 decoded frames identical to before; sampled redacted areas are pure black.
+- One agent re-measured every proposal and rejected three. Two others reviewed the result and found three small problems, all fixed: the disk-full loop, a slide preview that ignored a file edited in place, and a still that outlived its deleted file.
+- Random-operation comparisons against the old code found no stale timeline or list content.
+
+**Not verified**
+- The packaged app and Windows. `cv2.abi3.so` in the installed app loads through the same `dlopen` call, but the app itself was not run. The first-launch freeze was simulated, not measured on a fresh install.
+- Real SAM models, live microphone recording, small laptops.
+
+**Known differences**
+- The label and media lists keep their scroll position on a refresh instead of jumping.
+- Scrubbing back over more than about 12 different 4K masks decodes them again, about 11 ms each.
+- The main preview keeps showing an old slide picture if the file is edited in place under the same name. This is not new. The export reads the new file.
+
+**Gotchas**
+- Anything new drawn on the timeline's static layer must be added to `_static_fingerprint`; a refresh no longer hides an omission. Code that edits list rows directly must also reset the stored rows, as `refresh_selected_row` does.
+- Never connect a worker's `deleteLater` to a signal that runs on its own thread, and don't `raise` an exception held in a local name on a worker thread without deleting the name.
+- Parallel pytest processes need separate `TMPDIR`s, or they race on `pytest-current`.
+
+**Tried and left out**
+- Creating the voice recorder on first use: 15–20 ms at launch, but it changes the recording setup, which needs a real microphone check first.
+- Installing the wheel guard later: 8–15 ms, and it changes event filter order.
+- Reusing the storyline order in clip-drag previews: under 1 ms at normal size. It halves the worst case (67–69 to 37 ms per move with 300 clips), so the TODO item stays open.
+
+**Next**
+1. On the released build, time the first launch after installing and run one export with a phone photo.
+2. Check Windows, where the OpenCV preload does nothing.
+
 ## 2026-12-23 — NeuroEdit 1.3.0 alpha 3 published
 
 [Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.3) · [Walkthrough](desktop/docs/releases/v1.3.0-alpha.3.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.3-verification.json)
@@ -7,7 +69,7 @@
 - Tagged `76094ad` as `v1.3.0-alpha.3`. Contains the visual redesign described in the next entry.
 - [Main](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51370286443) and [tag](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51372318294) passed macOS lint and tests and the required Windows checks. The informational Windows suite does not gate releases and its failures were not reviewed.
 - Verified the three public downloads against their SHA-256 digests, attestation subjects and tag, DMG checksum, ZIP app signature and updater selection from Alpha 2. Attestation signatures were not checked: the installed `gh` is Intel-only and cannot run here. Installation, update and restart remain untested.
-- Next: fix the export-end crash listed below, which Alpha 2 and Alpha 3 share.
+- Alpha 2 and Alpha 3 share the export-end crash listed below. It is fixed in the entry above, not yet released.
 
 ## 2026-12-23 — Visual redesign (`76094ad`, on `bff04c0`)
 
@@ -36,7 +98,7 @@ Implements the [design review](desktop/docs/design-review-2026-12-23/README.md) 
 **Not verified**
 - Animations watched live on a display, hands-on use of the packaged app, Windows, VoiceOver, and real surgical footage.
 
-**Known issue, also in alpha 2 (not fixed here)**
+**Known issue, also in alpha 2 (not fixed here; fixed later, see the top entry)**
 - The app can crash (SIGSEGV) or freeze as an export ends. `_start_export` in `ui/export_workflow.py` connects `worker.finished` to `worker.deleteLater`, which runs on the export thread while `_export_finished` drops the last Python reference on the main thread, so both destroy the same `ExportWorker`. Repeating `test_cancel_reaches_export_while_worker_is_busy` 12 times per process crashed 11 of 36 processes at `bff04c0` and at a similar rate here. One process deadlocked instead, with the main thread waiting on a Qt mutex and the export thread waiting on Python. Seen only in that test so far. Likely fix: keep the reference until `thread.finished`, and check the SAM and import workers for the same pattern.
 
 **Gotchas**
@@ -45,9 +107,8 @@ Implements the [design review](desktop/docs/design-review-2026-12-23/README.md) 
 - The project venv is in iCloud and can stall for minutes. Tests ran from a temporary local venv in `/private/tmp/neuroedit-visual-rOKkfevl/venv`, which a reboot may remove.
 
 **Next**
-1. Fix the export-end crash above.
-2. Install alpha 3 and watch the startup, empty project and export-complete animations.
-3. Check the text fallbacks on Windows.
+1. Install alpha 3 and watch the startup, empty project and export-complete animations.
+2. Check the text fallbacks on Windows.
 
 ## 2026-12-23 — Visual design review
 

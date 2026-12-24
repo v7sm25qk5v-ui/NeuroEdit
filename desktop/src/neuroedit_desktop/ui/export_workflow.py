@@ -310,9 +310,16 @@ class ExportWorkflowMixin:
         safe = "_".join(safe.strip().split())
         return safe or "NeuroEdit_Export"
 
-    def _clear_export_thread(self, thread: QThread) -> None:
-        if getattr(self, "_export_thread", None) is thread:
-            self._export_thread = None
+    def _export_thread_finished(self) -> None:
+        thread = getattr(self, "_export_thread", None)
+        if thread is None or not thread.isFinished():
+            return  # Try Again has already replaced the thread that sent this.
+        thread.wait()  # finished may precede native thread-local cleanup
+        # Destroy the worker here, never on its own thread: PySide crashes or
+        # deadlocks when both threads tear down the same object.
+        thread.worker = None
+        self._export_thread = None
+        thread.deleteLater()
 
     def _start_export(
         self, settings: ExportSettings, project_snapshot: ProjectState | None = None,
@@ -325,7 +332,7 @@ class ExportWorkflowMixin:
             # The last run already reported; let its thread finish winding down.
             previous.quit()
             previous.wait(3000)
-            self._clear_export_thread(previous)
+            self._export_thread_finished()
         source = project_snapshot if project_snapshot is not None else self.project
         project_snapshot = ProjectState.from_dict(source.to_dict())
         self._export_report_project = project_snapshot
@@ -333,14 +340,13 @@ class ExportWorkflowMixin:
         thread = QThread(self)
         worker = ExportWorker(project_snapshot, settings)
         worker.moveToThread(thread)
+        thread.worker = worker  # outlives _export_worker, which only means "running"
 
         thread.started.connect(worker.run)
         worker.progress.connect(self._export_progress)
         worker.finished.connect(self._export_finished)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(lambda t=thread: self._clear_export_thread(t))
+        thread.finished.connect(self._export_thread_finished)
 
         self._export_thread = thread
         self._export_worker = worker
