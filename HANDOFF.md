@@ -1,8 +1,16 @@
 # NeuroEdit — Session Handoff
 
-## 2026-12-23 — Export crash fixed and speed work, prepared as 1.3.0 alpha 4 (on `436ac11`)
+## 2026-12-23 — NeuroEdit 1.3.0 alpha 4 published
 
-[Release notes](desktop/docs/releases/v1.3.0-alpha.4.md). Alpha 2 and alpha 3 have the crash and the old speed. Features, appearance, saved files and exported video are unchanged. Paths are under `desktop/src/neuroedit_desktop/`.
+[Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.4) · [Release notes](desktop/docs/releases/v1.3.0-alpha.4.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.4-verification.json)
+
+- Tagged `374c5b0` as `v1.3.0-alpha.4`. Contains the export crash fix and speed work described in the next entry.
+- [Main](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51480857183) and [tag](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51491084964) passed macOS lint and tests and the required Windows checks. The full Windows suite is informational: GitHub shows that step green even when tests fail, and its log was not read.
+- Verified the three public downloads against their SHA-256 digests, attestation subjects, tag and source commit, plus DMG checksum, ZIP app signature and updater selection from Alpha 3. Attestation signatures were not checked: the installed `gh` is Intel-only and cannot run here. The packaged app was not launched. Installation, update and restart remain untested.
+
+## 2026-12-23 — Export crash fixed and speed work (`374c5b0`, on `436ac11`)
+
+Alpha 2 and alpha 3 have the crash and the old speed. Features, appearance, saved files and exported video are unchanged. Paths are under `desktop/src/neuroedit_desktop/`.
 
 **Crash as an export ends (in alpha 2 and alpha 3)**
 - Cause: `ui/export_workflow.py` let Qt delete `ExportWorker` on its own thread while the main thread dropped the last Python reference. Both tore down the same object, which crashed or froze the app.
@@ -69,7 +77,7 @@ Scrolling, seeking, trimming and clip dragging did not change. An edit or undo w
 - Tagged `76094ad` as `v1.3.0-alpha.3`. Contains the visual redesign described in the next entry.
 - [Main](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51370286443) and [tag](https://github.com/v7sm25qk5v-ui/NeuroEdit/actions/runs/51372318294) passed macOS lint and tests and the required Windows checks. The informational Windows suite does not gate releases and its failures were not reviewed.
 - Verified the three public downloads against their SHA-256 digests, attestation subjects and tag, DMG checksum, ZIP app signature and updater selection from Alpha 2. Attestation signatures were not checked: the installed `gh` is Intel-only and cannot run here. Installation, update and restart remain untested.
-- Alpha 2 and Alpha 3 share the export-end crash listed below. It is fixed in the entry above, not yet released.
+- Alpha 2 and Alpha 3 share the export-end crash listed below. It is fixed in Alpha 4.
 
 ## 2026-12-23 — Visual redesign (`76094ad`, on `bff04c0`)
 

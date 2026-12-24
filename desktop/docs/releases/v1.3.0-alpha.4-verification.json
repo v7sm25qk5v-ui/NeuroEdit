@@ -1,0 +1,62 @@
+{
+  "tag": "v1.3.0-alpha.4",
+  "release_id": 495528725,
+  "release_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.4",
+  "published_at": "2026-12-24T02:35:44Z",
+  "verified_at": "2026-12-24T02:37:21.739957+00:00",
+  "source_commit": "374c5b06374a83333bc3f0f74d7c660e7b5bad8a",
+  "annotated_tag_object": "a21ec6ec8f93e57effefaec91aae48c1f3cf27f8",
+  "latest_tag": "v1.3.0-alpha.4",
+  "tagged_workflow": {
+    "id": 51491084964,
+    "conclusion": "success"
+  },
+  "main_workflow": {
+    "id": 51480857183,
+    "conclusion": "success"
+  },
+  "provenance": {
+    "source_ref": "refs/tags/v1.3.0-alpha.4",
+    "signer_workflow": "v7sm25qk5v-ui/NeuroEdit/.github/workflows/build.yml",
+    "subjects_match_downloads": true,
+    "signature_cryptographically_verified": false
+  },
+  "assets": [
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.4-macOS-unsigned.dmg",
+      "size": 129827864,
+      "state": "uploaded",
+      "digest": "sha256:afc9a51ef1a38331d75fcfe0c8da44bc5751a9f2a0f7f00aa8926b899a25eb12",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.4/NeuroEdit-v1.3.0-alpha.4-macOS-unsigned.dmg",
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.4-macOS-unsigned.zip",
+      "size": 117804659,
+      "state": "uploaded",
+      "digest": "sha256:2dc47f66239853e51c2c6cfc168773ba63357eb6f7ae29858cbeb0796768ff3a",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.4/NeuroEdit-v1.3.0-alpha.4-macOS-unsigned.zip",
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.4-Windows-Setup.exe",
+      "size": 100519199,
+      "state": "uploaded",
+      "digest": "sha256:a728caa15d4d65b48a874e135b54ce20f4b765e7b13afd663c8869e36876a397",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.4/NeuroEdit-v1.3.0-alpha.4-Windows-Setup.exe",
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    }
+  ],
+  "updater": {
+    "from": "v1.3.0-alpha.3",
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "public_metadata_parsed": true
+  },
+  "verification_scope": "Public downloads, digests, attestation subjects and source ref, DMG checksum, ZIP app signature, version and embedded tag. Attestation signatures were not checked with GitHub CLI. macOS arm64 ad-hoc signed without notarization. Windows unsigned. Native installation, update and restart were not tested."
+}
