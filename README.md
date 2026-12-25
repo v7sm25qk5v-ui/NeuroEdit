@@ -111,7 +111,7 @@ video.
 
 The active application lives in `desktop/`. See
 [desktop/README.md](desktop/README.md) for the SAM3 setup and architecture, and
-[desktop/CLAUDE.md](desktop/CLAUDE.md) for the full module map.
+[desktop/docs/ARCHITECTURE.md](desktop/docs/ARCHITECTURE.md) for the full module map.
 
 ```bash
 cd desktop
