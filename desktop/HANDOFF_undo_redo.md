@@ -14,7 +14,7 @@ cd desktop && source .venv/bin/activate && python -m pytest tests/ -q
 ## Background — how undo/redo works here
 
 Undo/redo is **full-state JSON snapshots of `ProjectState`**, not per-field
-patches (see `desktop/CLAUDE.md` → "State, persistence, and undo/redo").
+patches (see `desktop/docs/ARCHITECTURE.md` → "State, persistence, and undo/redo").
 
 - `_snapshot()` serializes the project for the history stack.
 - `_push_history()` appends a snapshot (caps: 50 entries and 64 MiB of compact
