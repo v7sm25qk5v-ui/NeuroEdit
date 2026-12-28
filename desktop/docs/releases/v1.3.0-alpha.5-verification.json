@@ -1,0 +1,56 @@
+{
+  "tag": "v1.3.0-alpha.5",
+  "release_id": 500424207,
+  "release_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.5",
+  "published_at": "2026-12-28T06:10:11Z",
+  "verified_at": "2026-12-28T06:10:43.620324+00:00",
+  "source_commit": "1b5533eca8e53c0a9af74d9507057b99516fc341",
+  "annotated_tag_object": "415c5096296be2488caf7fa63c995ba3882ea7f9",
+  "latest_tag": "v1.3.0-alpha.5",
+  "assets": [
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.5-macOS-unsigned.dmg",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.5/NeuroEdit-v1.3.0-alpha.5-macOS-unsigned.dmg",
+      "state": "uploaded",
+      "digest": "sha256:bb64210f329bf5981901c763a391cbd2bf3ae351baca323cdf55830a348e3a76",
+      "size": 130589087,
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.5-macOS-unsigned.zip",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.5/NeuroEdit-v1.3.0-alpha.5-macOS-unsigned.zip",
+      "state": "uploaded",
+      "digest": "sha256:945c167b3fde4b0d66e8c0e47a06e8a8a91191f4b7b06671f6693eac2816d3f9",
+      "size": 117807878,
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    },
+    {
+      "name": "NeuroEdit-v1.3.0-alpha.5-Windows-Setup.exe",
+      "browser_download_url": "https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/download/v1.3.0-alpha.5/NeuroEdit-v1.3.0-alpha.5-Windows-Setup.exe",
+      "state": "uploaded",
+      "digest": "sha256:feb307361fbb072470431e12cf6c56ee46eafbc84054b7b5748c3ef8af6022a7",
+      "size": 100522253,
+      "public_download_http_status": 200,
+      "sha256_verified": true
+    }
+  ],
+  "tagged_workflow": {
+    "id": 52235024473,
+    "conclusion": "cancelled",
+    "publication": "Completed manually after automated DMG upload stalled. Cancelled the redundant publisher after verification.",
+    "macos_passed": 1100,
+    "windows_required_passed": 5,
+    "windows_informational": {
+      "failed": 21,
+      "passed": 1070,
+      "skipped": 9
+    }
+  },
+  "main_workflow": {
+    "id": 52235024250,
+    "conclusion": "success"
+  },
+  "verification_scope": "GitHub Latest, annotated tag, source commit, README links, public downloads, byte counts and SHA-256 digests. No installation or updater run. GitHub CLI verified signed attestations for all three downloads against refs/tags/v1.3.0-alpha.5."
+}

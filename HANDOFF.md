@@ -1,5 +1,12 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-28 — NeuroEdit 1.3.0 alpha 5 published
+
+[GitHub release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.5) · [Download verification](desktop/docs/releases/v1.3.0-alpha.5-verification.json)
+
+- Tagged `1b5533e` as `v1.3.0-alpha.5`. GitHub ran its automatic checks. All 1,100 macOS tests and five required Windows checks passed. The informational Windows suite reported 21 failures, 1,070 passes and nine skips.
+- Both builds and attestations succeeded. The automated DMG upload stalled. Uploaded the verified DMG from that same run and published the completed draft as Latest. Cancelled the redundant publisher after verifying all three public downloads against their SHA-256 digests and signed GitHub attestations. No local tests or installations were run during publication.
+
 ## 2026-12-26 — Mac editor polish and performance (local, based on `8cd21f4`)
 
 Kept the Alpha 3 redesign and Alpha 4 fixes. No project format, shortcut or export setting changes. No installer, tag or release made.
