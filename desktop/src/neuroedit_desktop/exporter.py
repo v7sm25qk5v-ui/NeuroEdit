@@ -18,7 +18,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 
-from neuroedit_desktop.annotation_label import paint_annotation_label
+from neuroedit_desktop.annotation_label import cached_label_fit, paint_annotation_label
 from neuroedit_desktop.captions import build_caption_cues, cue_at_time, paint_caption
 from neuroedit_desktop.export_plan import estimate_output_bytes, video_bitrate_bps
 from neuroedit_desktop.models import Annotation, AudioTrack, ProjectState, Slide, VideoClip
@@ -347,6 +347,7 @@ class ProjectExporter:
         self._captures: dict[str, object] = {}
         self._video_states: dict[str, FrameReader] = {}
         self._image_cache: dict[str, np.ndarray] = {}
+        self._fit_label = cached_label_fit()
         self._qt_image_cache: dict[str, QImage] = {}
         self._audio_probe_cache: dict[str, bool] = {}
         self._software_encoder_only = False
@@ -470,6 +471,7 @@ class ProjectExporter:
             self._release_captures()
             self._image_cache.clear()
             self._qt_image_cache.clear()
+            self._fit_label.cache_clear()
             self._audio_probe_cache.clear()
 
     def _check_video_source_bounds(self) -> None:
@@ -1445,7 +1447,7 @@ class ProjectExporter:
         elif ann.type == "brush":
             self._paint_brush(painter, ann, w, h)
         if ann.type in ("text", "rect", "ellipse", "arrow"):
-            paint_annotation_label(painter, ann, w, h, color)
+            paint_annotation_label(painter, ann, w, h, color, fit=self._fit_label)
 
     def _paint_brush(self, painter: QPainter, ann: Annotation, w: int, h: int) -> None:
         points = ann.geometry.get("points", [])

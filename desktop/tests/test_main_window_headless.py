@@ -2120,3 +2120,43 @@ def test_close_before_deferred_sam_probe_cancels_it(window, monkeypatch):
     QApplication.processEvents()
     assert not calls
     assert getattr(window, "_sam_probe_thread", None) is None
+
+
+def test_restored_video_checks_overlap_after_preview_and_report_in_order(window, tmp_path, monkeypatch):
+    from threading import Event
+
+    paths = [tmp_path / f"{i}.mp4" for i in range(5)]
+    for path in paths:
+        path.touch()
+    clips = [VideoClip(str(i), str(path), path.stem, start_time=i, duration=1, trim_end=1)
+             for i, path in enumerate(paths)]
+    window.project.clips = clips
+    window.project.current_time = 2.5
+    calls, reports = [], []
+    blocked, release, another = Event(), Event(), Event()
+
+    def probe(path):
+        calls.append(path)
+        if path == paths[0]:
+            blocked.set()
+            release.wait(4)
+        elif path != paths[2]:
+            another.set()
+        return VideoProbe(30, 64, 36, 30) if path == paths[2] else None
+
+    monkeypatch.setattr(main_window_module, "probe_video", probe)
+    monkeypatch.setattr(window, "_seek_global", lambda _: None)
+    monkeypatch.setattr(window, "_report_loaded_project_media", lambda _, items: reports.append(items))
+    window._start_restored_media_check("Open project")
+    try:
+        assert blocked.wait(2) and another.wait(1)
+        assert calls[0] == paths[2]
+        assert not reports
+    finally:
+        release.set()
+    for _ in range(100):
+        if reports:
+            break
+        QTest.qWait(10)
+    assert sorted(calls) == paths
+    assert reports == [[(c, "video could not be read") for c in clips if c is not clips[2]]]

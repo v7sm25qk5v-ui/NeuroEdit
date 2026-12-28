@@ -170,3 +170,24 @@ def test_small_shape_resize_uses_the_nearest_handle(app):
     assert shape.geometry["y"] == 0.2
     assert shape.geometry["width"] == pytest.approx(0.11)
     assert shape.geometry["height"] == pytest.approx(0.115)
+
+
+def test_label_measurements_follow_edits_and_do_not_retain_mutable_layouts(app):
+    label = _label("text", label="Key step in the approach " * 4, font_size=32)
+    view = VideoGraphicsView(ProjectState(annotations=[label]))
+    item = view.annotation_item
+    w, h = 640, 360
+    first = item.selection_bounds(label, w, h)
+    first.moveLeft(0)
+    label.geometry.update(x=0.17, y=0.2)
+    assert item.selection_bounds(label, w, h) == annotation_label_layout(label, w, h).box
+    assert item._fit_label.cache_info().hits == 1
+    label.geometry["label_width"] = 0.2
+    assert item.selection_bounds(label, w, h) == annotation_label_layout(label, w, h).box
+    label.font_size = 12
+    label.label = "Final view"
+    assert item.selection_bounds(label, w, h) == annotation_label_layout(label, w, h).box
+    assert item.selection_bounds(label, 320, h) == annotation_label_layout(label, 320, h).box
+    assert item._fit_label.cache_info().misses == 4
+    item.set_project(ProjectState())
+    assert item._fit_label.cache_info().currsize == 0

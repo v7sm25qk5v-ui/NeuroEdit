@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -405,6 +406,37 @@ def test_autosave_reuses_snapshot_from_history_push() -> None:
     assert window.store.saved_data["annotations"][0]["label"] == "Updated"
     assert window._autosave_snapshot is None
     assert window.dirty is False
+
+
+def test_history_snapshots_stay_detached_and_preserve_saved_format() -> None:
+    project = ProjectState.from_dict({"clips": [{"id": "v", "name": "v", "path": "v.mp4"}]})
+    ann = _annotation()
+    ann.geometry["points"] = [[0.1, 0.2]]
+    ann.mask_frames.append({"time": 1.0, "mask_path": "mask.png"})
+    project.annotations.append(ann)
+    project.clips[0].runtime_note = "never serialize this"
+    project.phi_review_progress["v"] = True
+    window = _window(project)
+    window._load_active_clip = lambda: None
+    window._push_history()
+    saved = window._autosave_snapshot
+    expected = {"schema_version": 1, **asdict(project)}
+    assert json.dumps(saved) == json.dumps(expected)
+
+    ann.geometry["points"][0][0] = 0.8
+    ann.mask_frames[0]["time"] = 2.0
+    project.clips[0].speed = 2.0
+    project.phi_review_progress.clear()
+    window._push_history()
+    assert saved == expected
+    assert window._autosave_snapshot == {"schema_version": 2, **asdict(project)}
+    assert len(window._undo_stack) == 2
+    window.undo()
+    assert window.project.annotations[0].geometry["points"] == [[0.1, 0.2]]
+    assert window.project.phi_review_progress == {"v": True}
+    window.redo()
+    assert window.project.annotations[0].mask_frames[0]["time"] == 2.0
+    assert window.project.phi_review_progress == {}
 
 
 def test_ui_only_dirty_invalidates_cached_autosave_snapshot() -> None:

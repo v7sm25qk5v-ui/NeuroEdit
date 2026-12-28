@@ -390,7 +390,6 @@ class TimelineCanvas(QWidget):
         self._thumbnails.changed.connect(self._refresh_filmstrip)
         self._waveforms = AudioWaveforms(self)
         self._waveforms.changed.connect(self._refresh_waveforms)
-        self._waveforms.set_tracks(project.audio_tracks)
         self._filmstrip_key: tuple | None = None
         self._filmstrip_tiles: list[tuple[ThumbnailKey, QRectF]] = []
         self._snap_indicator_time: float | None = None
@@ -468,12 +467,13 @@ class TimelineCanvas(QWidget):
             self._slide_drag_origin = None
             self._clear_clip_move()
         self.project = project
-        self._waveforms.set_tracks(project.audio_tracks)
         self._prune_selection()
         self.refresh_geometry()
         self.update()
 
     def refresh_geometry(self) -> None:
+        # Import, recording and duration edits refresh the current project in place.
+        self._waveforms.set_tracks(self.project.audio_tracks)
         self._prune_selection()
         end_time = project_end_time(self.project)
         if self._clip_preview_positions:
@@ -1342,8 +1342,9 @@ class TimelineCanvas(QWidget):
         self.refresh_geometry()
 
     def _preview_clip_move(self, item_id: str, pointer_time: float) -> None:
-        insert_at = self.project.storyline_insert_index(item_id, pointer_time)
-        clips, slides = self.project.storyline_move_preview(item_id, insert_at)
+        items = self.project.storyline_order()
+        insert_at = self.project.storyline_insert_index(item_id, pointer_time, items=items)
+        clips, slides = self.project.storyline_move_preview(item_id, insert_at, items=items)
         self._clip_preview_move = (item_id, insert_at)
         self._clip_preview_positions = clips
         self._slide_preview_positions = slides
@@ -2068,9 +2069,9 @@ class RichTimelineWidget(QWidget):
         toolbar.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         toolbar.setContentsMargins(10, 6, 10, 6)
         toolbar.setSpacing(8)
-        title = QLabel("Timeline")
-        title.setProperty("role", "title")
-        toolbar.addWidget(title)
+        self.toolbar_title = QLabel("Timeline")
+        self.toolbar_title.setProperty("role", "title")
+        toolbar.addWidget(self.toolbar_title)
         toolbar.addWidget(self.time_label)
         toolbar.addSpacing(8)
         zoom_label = QLabel("Zoom")
@@ -2163,6 +2164,12 @@ class RichTimelineWidget(QWidget):
             lambda _low, _high: self._height_timer.start()
         )
         self.refresh()
+
+    def set_compact_toolbar(self, compact: bool) -> None:
+        if self.toolbar_title.isHidden() == compact:
+            return
+        self.toolbar_title.setVisible(not compact)
+        self.toolbar_scroll.widget().layout().setSpacing(3 if compact else 8)
 
     def _delete_selection(self) -> None:
         self.canvas._delete_selected_item()

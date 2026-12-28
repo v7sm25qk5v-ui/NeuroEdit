@@ -29,8 +29,8 @@ def _peaks(path: str, duration: float) -> tuple[float, ...]:
         key = "lavfi.astats.Overall.Peak_level="
         result = subprocess.run(
             [require_ffmpeg(), "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file",
-             "-i", str(Path(path).absolute()), "-map", "0:a:0", "-t", str(duration),
-             "-af", f"aresample={_RATE},asetnsamples=n={samples}:p=0,"
+             "-i", str(Path(path).absolute()), "-map", "0:a:0",
+             "-af", f"aresample={_RATE},atrim=end={duration},asetnsamples=n={samples}:p=0,"
                     "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
                     f"ametadata=print:key={key[:-1]}:file=-",
              "-frames:a", str(count), "-f", "null", "-"],
@@ -64,9 +64,14 @@ class AudioWaveforms(QObject):
             self._job = None
 
     def set_tracks(self, tracks: list[AudioTrack]) -> None:
+        if not tracks and not self._data:
+            return
         keys = [(t.path, t.duration) for t in tracks if t.path and 0 < t.duration <= 86400]
+        if self._data.keys() == set(keys):
+            return
         self._data = {key: self._data.get(key) for key in keys}
-        if not self._timer.isActive() and None in self._data.values():
+        if None in self._data.values():
+            # Debounce rapid duration changes without delaying unrelated refreshes.
             self._timer.start()
 
     def _advance(self) -> None:

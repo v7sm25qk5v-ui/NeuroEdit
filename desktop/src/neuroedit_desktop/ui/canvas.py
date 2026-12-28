@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from neuroedit_desktop import diagnostics
-from neuroedit_desktop.annotation_label import annotation_label_layout, paint_annotation_label
+from neuroedit_desktop.annotation_label import LabelLayout, annotation_label_layout, cached_label_fit, paint_annotation_label
 from neuroedit_desktop.captions import CaptionCue, build_caption_cues, cue_at_time, paint_caption
 from neuroedit_desktop.models import Annotation, ProjectState, new_id
 from neuroedit_desktop.stills import read_upright_image
@@ -61,6 +61,7 @@ class AnnotationGraphicsItem(QGraphicsObject):
     def __init__(self, project: ProjectState, video_item: QGraphicsVideoItem) -> None:
         super().__init__()
         self.project = project
+        self._fit_label = cached_label_fit()
         self.video_item = video_item
         self._size = QSizeF(1920, 1080)
         self._mask_cache: dict[str, QPixmap] = {}
@@ -79,6 +80,8 @@ class AnnotationGraphicsItem(QGraphicsObject):
         self.update()
 
     def set_project(self, project: ProjectState) -> None:
+        if project is not self.project:
+            self._fit_label.cache_clear()
         self.project = project
         if self._selected_slide_region is not None:
             slide_id, _kind = self._selected_slide_region
@@ -286,7 +289,7 @@ class AnnotationGraphicsItem(QGraphicsObject):
             self._paint_brush(painter, ann, w, h)
 
         if ann.type == "text" or (not preview and ann.type in {"rect", "ellipse", "arrow"}):
-            paint_annotation_label(painter, ann, w, h, color)
+            paint_annotation_label(painter, ann, w, h, color, fit=self._fit_label)
 
         if not preview and self.project.selected_annotation_id == ann.id:
             self._paint_selection(painter, ann, w, h)
@@ -338,6 +341,9 @@ class AnnotationGraphicsItem(QGraphicsObject):
             for point in self.label_handle_points(label_rect):
                 painter.drawEllipse(point, 5.0, 5.0)
 
+    def label_layout(self, ann: Annotation, w: float, h: float) -> LabelLayout | None:
+        return annotation_label_layout(ann, w, h, fit=self._fit_label)
+
     def selection_bounds(self, ann: Annotation, w: float, h: float) -> QRectF | None:
         if ann.type in ("rect", "ellipse", "redact"):
             return self._rect_from_geometry(ann, w, h)
@@ -349,7 +355,7 @@ class AnnotationGraphicsItem(QGraphicsObject):
             return QRectF(QPointF(min(x1, x2), min(y1, y2)),
                           QPointF(max(x1, x2), max(y1, y2)))
         if ann.type == "text":
-            layout = annotation_label_layout(ann, w, h)
+            layout = self.label_layout(ann, w, h)
             return layout.box if layout is not None else None
         if ann.type == "brush":
             points = ann.geometry.get("points", [])
@@ -493,7 +499,7 @@ class AnnotationGraphicsItem(QGraphicsObject):
     def attached_label_rect(self, ann: Annotation, w: float, h: float) -> QRectF | None:
         if ann.type not in {"rect", "ellipse", "arrow"}:
             return None
-        layout = annotation_label_layout(ann, w, h)
+        layout = self.label_layout(ann, w, h)
         return layout.box if layout is not None else None
 
     def _active_slide(self):
@@ -1398,12 +1404,12 @@ class VideoGraphicsView(QGraphicsView):
                 self._select_handle = handle
                 self._select_start_geometry = dict(current.geometry)
                 if current.type == "text" or handle >= len(self.annotation_item.handle_points(current, w, h)):
-                    layout = annotation_label_layout(current, w, h)
+                    layout = self.annotation_item.label_layout(current, w, h)
                     self._select_start_label_box = layout.box if layout is not None else None
                 self._drag_start = norm
                 return
             if current.type in {"rect", "ellipse", "arrow"}:
-                layout = annotation_label_layout(current, w, h)
+                layout = self.annotation_item.label_layout(current, w, h)
                 if layout is not None and layout.box.contains(QPointF(norm[0] * w, norm[1] * h)):
                     self._select_mode = "label"
                     self._select_target_id = current.id
@@ -1429,7 +1435,7 @@ class VideoGraphicsView(QGraphicsView):
         self._select_target_id = hit.id
         self._select_start_geometry = dict(hit.geometry)
         if hit.type == "text":
-            layout = annotation_label_layout(hit, w, h)
+            layout = self.annotation_item.label_layout(hit, w, h)
             if layout is not None:
                 self._select_start_geometry["x"] = layout.box.x() / w
                 self._select_start_geometry["y"] = layout.box.y() / h
@@ -1519,7 +1525,7 @@ class VideoGraphicsView(QGraphicsView):
         available = box.right() - 1 if left else w - 1 - box.left()
         width = max(min(32.0, available), min(available, box.width() + (-dx if left else dx) * w))
         ann.geometry["label_width"] = width / w
-        layout = annotation_label_layout(ann, w, h)
+        layout = self.annotation_item.label_layout(ann, w, h)
         if layout is None:
             return
         x = box.right() - layout.box.width() if left else box.left()

@@ -44,6 +44,7 @@ def test_autosave_tooltip_clears_with_message(window):  # noqa: F811
 
 def test_long_case_name_shows_its_start_and_types_at_its_end(window):  # noqa: F811
     window.project.project_name = "Left MCA aneurysm clipping with bypass, resident teaching version"
+    window.resize(window.minimumSize())
     window.show()
     window.activateWindow()
     window.timeline.canvas.setFocus()
@@ -51,6 +52,9 @@ def test_long_case_name_shows_its_start_and_types_at_its_end(window):  # noqa: F
     window.refresh()
     name = window.project_name
     assert name.cursorPosition() == 0
+    assert name.fontMetrics().horizontalAdvance(name.text()) > name.width()
+    assert not name.grab().isNull()
+    assert name.text() == name.toolTip() == window.project.project_name
     name.setFocus()
     QTest.keyClicks(name, " 2")
     assert name.text().endswith("version 2")
@@ -60,6 +64,17 @@ def test_long_case_name_shows_its_start_and_types_at_its_end(window):  # noqa: F
     for kind in (QEvent.Type.FocusOut, QEvent.Type.FocusIn):
         QApplication.sendEvent(name, QFocusEvent(kind, Qt.FocusReason.PopupFocusReason))
     assert name.selectedText() == "Left"
+
+
+def test_narrow_transport_keeps_actions_and_restores_title(window):  # noqa: F811
+    window.resize(window.minimumSize())
+    window.show()
+    timeline = window.timeline
+    for width, compact in [(window.minimumWidth(), True), (1440, False), (window.minimumWidth(), True)]:
+        window.resize(width, 700)
+        QApplication.processEvents()
+        assert timeline.toolbar_title.isHidden() == compact
+        assert all(b.isVisible() for b in (timeline.marker_btn, timeline.cut_btn, timeline.fades_btn))
 
 
 def test_seeking_highlights_the_current_clip_in_the_media_list(window, tmp_path, monkeypatch):  # noqa: F811

@@ -267,6 +267,43 @@ def test_drag_preview_shows_slides_in_the_new_order_and_matches_the_commit() -> 
     assert _starts(project) == approx({"C": 0.0, "A": 10.0, "B": 20.0})
 
 
+def test_drag_builds_order_once_and_defers_nonvisual_riders(monkeypatch) -> None:
+    project = _full_project()
+    canvas = TimelineCanvas(project)
+    gaps = project._reserved_gaps
+    scans = 0
+
+    def count_scans():
+        nonlocal scans
+        scans += 1
+        return gaps()
+
+    class UnreadDuringPreview(list):
+        def __iter__(self):
+            pytest.fail("Clip preview should not walk annotations")
+
+    monkeypatch.setattr(project, "_reserved_gaps", count_scans)
+    with monkeypatch.context() as preview:
+        preview.setattr(project, "annotations", UnreadDuringPreview(project.annotations))
+        canvas._preview_clip_move("C", 1.0)
+    assert scans == 1
+    assert canvas._slide_preview_positions == approx({"cover-c": 4, "overlay-a": 11})
+    canvas._commit_clip_move()
+    assert scans == 2
+    assert _by_id(project.annotations)["redact-c"].frame_time == approx(1.0)
+
+
+def test_clip_move_skips_span_lookup_without_redactions() -> None:
+    project = _abc()
+    project.annotations = [_label("note", 3, 1)]
+
+    class UnusedSpans(dict):
+        def __contains__(self, key):
+            pytest.fail("No redactions to remap")
+
+    project.move_redactions_with_clips(UnusedSpans())
+
+
 # --- moving an inserted slide --------------------------------------------------
 
 

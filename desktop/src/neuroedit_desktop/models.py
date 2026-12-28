@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_right
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, is_dataclass
+from functools import cache
 from itertools import pairwise
 from operator import attrgetter
 from pathlib import Path
@@ -50,6 +53,29 @@ def effective_clip_speed(speed: float, media_type: str) -> float:
 
 def new_id() -> str:
     return str(uuid4())
+
+
+_JSON_SCALARS = {str, float, int, bool, type(None)}
+
+
+@cache
+def _field_names(cls: type) -> tuple[str, ...]:
+    return tuple(f.name for f in fields(cls))
+
+
+def _snapshot_value(value: Any) -> Any:
+    """Copy project data for undo and background saves. Cache field names only."""
+    kind = type(value)
+    if kind in _JSON_SCALARS:
+        return value
+    if isinstance(value, list):
+        return [_snapshot_value(v) for v in value]
+    if isinstance(value, dict):
+        # Project dictionaries have string keys, including mask frame metadata.
+        return {k: _snapshot_value(v) for k, v in value.items()}
+    if is_dataclass(value):
+        return {k: _snapshot_value(getattr(value, k)) for k in _field_names(kind)}
+    return deepcopy(value)
 
 
 def _from_dict_tolerant(cls, data: dict[str, Any]):
@@ -586,6 +612,9 @@ class ProjectState:
         a clip stays where it was. A redaction spanning clips that are no
         longer adjacent therefore widens rather than exposing either piece.
         """
+        redactions = [a for a in self.annotations if a.type == "redact"]
+        if not redactions:
+            return
         moves = sorted(
             (old_spans[clip.id][0], old_spans[clip.id][1], clip.start_time - old_spans[clip.id][0])
             for clip in self.clips
@@ -593,9 +622,7 @@ class ProjectState:
         )
         if all(abs(shift) < 1e-9 for _start, _end, shift in moves):
             return
-        for annotation in self.annotations:
-            if annotation.type != "redact":
-                continue
+        for annotation in redactions:
             start = annotation.frame_time
             finite = annotation.ann_duration > 0
             end = start + annotation.ann_duration if finite else math.inf
@@ -621,6 +648,8 @@ class ProjectState:
     def storyline_slides(self) -> list[Slide]:
         """Slides that own storyline time: inserted ones, plus full-frame
         slides filling a gap between clips (older projects)."""
+        if not self.slides:
+            return []
         gaps = self._reserved_gaps()
         return [
             slide for slide in self.slides
@@ -643,12 +672,16 @@ class ProjectState:
         items: list[VideoClip | Slide] = [*self.clips, *self.storyline_slides()]
         return sorted(items, key=lambda item: item.start_time)
 
-    def storyline_insert_index(self, moving_id: str, pointer_time: float) -> int:
+    def storyline_insert_index(
+        self, moving_id: str, pointer_time: float, *, items: list[VideoClip | Slide] | None = None,
+    ) -> int:
         """Position of clip `moving_id` among the other storyline items when
         dropped with the pointer at `pointer_time`: after every item whose
         midpoint the pointer has passed."""
+        if items is None:
+            items = self.storyline_order()
         others = [
-            item for item in self.storyline_order()
+            item for item in items
             if not (isinstance(item, VideoClip) and item.id == moving_id)
         ]
         index = sum(
@@ -666,6 +699,9 @@ class ProjectState:
         start: float,
         end: float,
         claimed: set[int] | None = None,
+        *,
+        rider_slides: list[Slide] | None = None,
+        slides_only: bool = False,
     ) -> list[Any]:
         """Timeline objects riding on the storyline item that spans
         [start, end): they start under it, so they move with it. Markers,
@@ -679,13 +715,18 @@ class ProjectState:
         def under(time_s: float) -> bool:
             return start - eps <= time_s < end - eps
 
+        if rider_slides is None:
+            rider_slides = self._rider_slides(self.storyline_slides())
+        slides = [s for s in rider_slides if under(s.start_time) and id(s) not in claimed]
+        if slides_only:
+            claimed.update(id(s) for s in slides)
+            return slides
         riders: list[Any] = [
             *(m for m in self.markers if under(m.time)),
             *(a for a in self.annotations
               if a.type != "redact" and a.ann_duration > 0 and under(a.frame_time)),
+            *slides,
         ]
-        anchored = {id(slide) for slide in self.storyline_slides()}
-        riders.extend(s for s in self.slides if id(s) not in anchored and under(s.start_time))
         tracks = {
             t.id for t in self.audio_tracks
             if under(t.start_time) and t.start_time + t.duration <= end + eps
@@ -700,6 +741,12 @@ class ProjectState:
         fresh = [obj for obj in riders if id(obj) not in claimed]
         claimed.update(id(obj) for obj in fresh)
         return fresh
+
+    def _rider_slides(self, storyline: Iterable[VideoClip | Slide]) -> list[Slide]:
+        if not self.slides:
+            return []
+        anchored = {id(item) for item in storyline if isinstance(item, Slide)}
+        return [slide for slide in self.slides if id(slide) not in anchored]
 
     @staticmethod
     def _shift_timeline_object(obj: Any, shift: float) -> None:
@@ -717,11 +764,10 @@ class ProjectState:
             obj.start_time = max(0.0, obj.start_time + shift)
 
     def _plan_storyline_move(
-        self, moving_id: str, insert_at: int,
+        self, moving_id: str, insert_at: int, items: list[VideoClip | Slide], *, preview: bool,
     ) -> tuple[list[VideoClip | Slide], list[tuple[VideoClip | Slide, float]], list[tuple[Any, float]]] | None:
         """(new order, shift of each storyline item, shift of each rider)
         for clip `moving_id` dropped at index `insert_at` among the others."""
-        items = self.storyline_order()
         moving = next((i for i in items if isinstance(i, VideoClip) and i.id == moving_id), None)
         if moving is None:
             return None
@@ -735,27 +781,35 @@ class ProjectState:
             lo, hi = self._storyline_extent(item)
             cursor += hi - lo
         item_shifts = [(item, new_start[id(item)] - item.start_time) for item in items]
+        # Preview draws only clips and slides. Resolve which slides ride along
+        # once per move, and defer the other tracks until the drop.
+        rider_slides = self._rider_slides(items)
+        if preview and not rider_slides:
+            return order, item_shifts, []
         claimed: set[int] = set()
         riders = []
         for item, shift in item_shifts:
             if abs(shift) < 1e-9:
                 continue
             lo, hi = self._storyline_extent(item)
-            riders.extend((obj, shift) for obj in self.connected_to_span(lo, hi, claimed))
+            connected = self.connected_to_span(lo, hi, claimed, rider_slides=rider_slides, slides_only=preview)
+            riders.extend((obj, shift) for obj in connected)
         return order, item_shifts, riders
 
     def storyline_move_preview(
-        self, moving_id: str, insert_at: int,
+        self, moving_id: str, insert_at: int, *, items: list[VideoClip | Slide] | None = None,
     ) -> tuple[dict[str, float], dict[str, float]]:
         """Where clips and slides would start after the move, as
         ({clip id: start}, {slide id: start}); nothing is changed."""
-        plan = self._plan_storyline_move(moving_id, insert_at)
+        if items is None:
+            items = self.storyline_order()
+        plan = self._plan_storyline_move(moving_id, insert_at, items, preview=True)
         if plan is None:
             return {}, {}
         _order, item_shifts, riders = plan
         clips: dict[str, float] = {}
         slides: dict[str, float] = {}
-        for item, shift in [*item_shifts, *((o, s) for o, s in riders if isinstance(o, Slide))]:
+        for item, shift in [*item_shifts, *riders]:
             (clips if isinstance(item, VideoClip) else slides)[item.id] = item.start_time + shift
         return clips, slides
 
@@ -764,7 +818,7 @@ class ProjectState:
         items and lay the storyline out back to back from 0. Everything
         connected to an item moves with it by that item's shift; redactions
         follow the footage they cover (move_redactions_with_clips)."""
-        plan = self._plan_storyline_move(moving_id, insert_at)
+        plan = self._plan_storyline_move(moving_id, insert_at, self.storyline_order(), preview=False)
         if plan is None:
             return
         order, item_shifts, riders = plan
@@ -1199,7 +1253,7 @@ class ProjectState:
         return point
 
     def to_dict(self) -> dict[str, Any]:
-        return {"schema_version": self.schema_version, **asdict(self)}
+        return {"schema_version": self.schema_version, **_snapshot_value(self)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ProjectState:

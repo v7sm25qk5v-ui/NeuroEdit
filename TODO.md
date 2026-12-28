@@ -352,7 +352,8 @@ by the optimization automation; they are not duplicated into P4.5.
   timeline labels and multi-item narration intentionally stay put, and redactions
   still route through `move_redactions_with_clips`.
 
-- [ ] **`move_redactions_with_clips` sorts clip spans even when the project has
+- [x] Fixed 2026-12-26. Skip sorting when no redactions exist.
+  **`move_redactions_with_clips` sorts clip spans even when the project has
   no redactions (minor, one-shot).** The method builds and sorts `moves` before
   it can short-circuit, and `_commit_clip_move` always constructs `old_spans`
   for every clip. When `self.annotations` contains no `type == "redact"` entry
@@ -447,7 +448,8 @@ reasons but did not address the double trim-rewind, the reorder-replacement scop
 question, the no-redaction early return, the filmstrip key rebuild, or the
 per-tick scan consolidation.
 
-- [ ] **Annotation label fit layout is recomputed on every paint/export frame
+- [x] Fixed 2026-12-26. Preview and export each reuse up to 128 font measurements.
+  **Annotation label fit layout is recomputed on every paint/export frame
   (NE-033, new this wave).** `annotation_label_layout` (`annotation_label.py:27`)
   runs a font-fitting pass — `QFontMetricsF.boundingRect` measurements plus a
   binary search over pixel sizes for oversized text — on every call, but its
@@ -506,7 +508,8 @@ the 2026-11-13 reorder-replacement item above. The import path
 (`insert_clips_at`, `_timeline_time_at_drop`, `_finish_media_import`) runs once
 per import — not a hot path, no findings. One perf finding on the drag hot path:
 
-- [ ] **(Measured 2026-12-23: under 1 ms at normal size, 67–69 ms per move only when
+- [x] Fixed 2026-12-26. Calculate the storyline once and defer nonvisual tracks until drop.
+  **(Measured 2026-12-23: under 1 ms at normal size, 67–69 ms per move only when
   dragging the first of 300 clips to the end. Low priority.)**
   **Clip-reorder preview recomputes the storyline (`_reserved_gaps` →
   `storyline_slides` → `storyline_order`) O(n) times per drag mouse-move.**
@@ -568,7 +571,8 @@ publication record). The genuinely new code is **annotation-label resizing**
   1,411→375 ms per the handoff bench) and the preview source is correctly probed
   first. The remaining cost is that the background scan probes serially.
 
-- [ ] **Restored-media startup scan probes every source serially on one thread.**
+- [x] Fixed 2026-12-26. Check the preview first, then up to three sources at once.
+  **Restored-media startup scan probes every source serially on one thread.**
   `MainWindow._start_restored_media_check` (`ui/main_window.py:2675`; `scan()` at
   `:2700`) runs on a single daemon thread that loops the unique sources and calls
   the per-source `check(clip)` one at a time; for video sources that is a blocking
@@ -793,7 +797,9 @@ import audit.
   JSON/hash pass, preserving redo clearing and autosave reuse. A true
   pre-`to_dict()` short-circuit remains deferred unless the model gains a safe
   document revision signal; do not add broad mutation bookkeeping for this
-  micro-optimization.
+  micro-optimization. On 2026-12-26, caching field names and copying project data
+  directly reduced the median history push for a large case from 11.15 to 8.52 ms.
+  Unchanged pushes fell from 6.38 to 3.75 ms. The model still has no revision signal.
 - [x] Audit cold-start import cost — completed 2026-06-29. The export pipeline
   is now imported only when export, still capture, or export-settings creation
   is requested; `torch` remains lazy. Live-caption helpers remain eager because

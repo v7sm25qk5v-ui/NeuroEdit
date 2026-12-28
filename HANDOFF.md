@@ -1,5 +1,31 @@
 # NeuroEdit — Session Handoff
 
+## 2026-12-26 — Mac editor polish and performance (local, based on `8cd21f4`)
+
+Kept the Alpha 3 redesign and Alpha 4 fixes. No project format, shortcut or export setting changes. No installer, tag or release made.
+
+- Narrow windows now keep Mark, Split Clip and Fades together. Below 1180 px the toolbar drops the decorative Timeline heading and tightens its spacing. Long case names have more room and show an ellipsis at rest. The underlying name, tooltip, selection and editing still use the full text.
+- Timeline waveforms refresh after import, recording and duration edits. Trimming happens before peak measurement so a sound after a cut cannot enter the last displayed bin. A 60 ms timer groups rapid edits. In a synthetic 18-change scheduling test this reduced decodes from 12 to 1, with a small delay before the final waveform appeared.
+- Drag previews calculate the storyline once. Connected tracks that the preview does not draw are resolved on drop. Projects without redactions skip the redaction span sort. History snapshots cache field names and still copy mutable data. Label fitting keeps up to 128 measurements per viewer or export and recalculates placement on each draw.
+- Restored cases check the playhead source first, then at most three sources at once. Errors still appear in project order. The UI never joins a worker.
+
+**Measured on this Mac from source** with synthetic projects. These are medians for individual operations.
+
+| Operation | Alpha 4 checkout | Local |
+|---|---:|---:|
+| Plan a first-to-last drag with 300 clips, 1,200 labels, 600 markers and 30 overlays, excluding painting | 61.66 ms | 1.03 ms |
+| Paint eight long wrapped labels at 1080p in preview / export | 21.05 / 21.03 ms | 3.63 / 3.62 ms |
+| Record one edit for undo with 500 clips, 1,000 labels and 2,000 transcript segments | 11.15 ms | 8.52 ms |
+| Background media check for 14 local MP4s needing end-time probes | 152 ms | 95 ms |
+
+**Verification**
+
+- Final macOS source run using Python 3.13.5 and Qt offscreen passed all 1,100 tests in 133.96 s. Ruff and `git diff --check` passed.
+- All 60 decoded frames of a 640 × 360 software export with a wrapped label and redaction matched the baseline. The sampled redaction stayed black. Preview and export label image hashes matched at 1080p. The drag comparison matched preview positions and serialized results for 2,000 randomized moves.
+- Qt Cocoa captures with synthetic footage in light and dark mode at 1022 × 600 and 1440 × 900 confirmed zero horizontal scroll range on the transport toolbar. Local captures are in `desktop/qa/screenshots/20261226-neuroedit/` (gitignored).
+- Keep test temporary files outside a source checkout, including any archived baseline. Otherwise three updater tests correctly reject their mock installed apps. An initial failure with a list subclass in the two-hour playback test was fixed by recursively copying list and dictionary subclasses in snapshots.
+- Windows, the packaged application, real microphone input and user media were not exercised.
+
 ## 2026-12-23 — NeuroEdit 1.3.0 alpha 4 published
 
 [Latest release](https://github.com/v7sm25qk5v-ui/NeuroEdit/releases/tag/v1.3.0-alpha.4) · [Release notes](desktop/docs/releases/v1.3.0-alpha.4.md) · [Verification](desktop/docs/releases/v1.3.0-alpha.4-verification.json)

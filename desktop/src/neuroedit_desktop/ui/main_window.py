@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QKeySequence,
+    QPalette,
     QShortcut,
 )
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -51,6 +52,9 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStackedWidget,
     QStatusBar,
+    QStyle,
+    QStyleOptionFrame,
+    QStylePainter,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -227,6 +231,23 @@ class _CaseNameEdit(QLineEdit):
 
     # A context menu or another app only borrows the focus: keep the selection.
     _BORROWED = (Qt.FocusReason.PopupFocusReason, Qt.FocusReason.ActiveWindowFocusReason)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        # Elide only the painted title. Keep the full value for editing and copying.
+        if not self.hasFocus() and not self.hasSelectedText() and self.text():
+            option = QStyleOptionFrame()
+            self.initStyleOption(option)
+            rect = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+            rect.adjust(2, 0, -2, 0)
+            text = option.fontMetrics.elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+            if text != self.text():
+                painter = QStylePainter(self)
+                painter.drawPrimitive(QStyle.PrimitiveElement.PE_PanelLineEdit, option)
+                painter.setPen(option.palette.color(QPalette.ColorRole.Text))
+                painter.drawText(rect, self.alignment(), text)
+                painter.end()
+                return
+        super().paintEvent(event)
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         if event.reason() not in self._BORROWED:
@@ -719,11 +740,11 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         self.project_name = _CaseNameEdit(self.project.project_name)
         self.project_name.setObjectName("caseName")
         self.project_name.setMinimumWidth(136)
-        self.project_name.setMaximumWidth(280)
+        self.project_name.setMaximumWidth(480)
         self.project_name.setAccessibleName("Case name")
         self.project_name.setPlaceholderText("Project name")
         self.project_name.editingFinished.connect(self._project_name_changed)
-        layout.addWidget(self.project_name, 2)
+        layout.addWidget(self.project_name, 10)
 
         # Right side of row 1: panel tabs + export
         row1.addStretch(1)
@@ -893,6 +914,7 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._refresh_tool_symbols()
+        self.timeline.set_compact_toolbar(self.width() < self.TOOL_SYMBOLS_MIN_WIDTH)
 
     def _vdivider(self) -> QWidget:
         d = QFrame()
@@ -2783,9 +2805,6 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         sources = {(clip.media_type, clip.path): copy.copy(clip) for clip in project.clips}
         preview = self._clip_at_time(project.current_time)
         preview_source = (preview.media_type, preview.path) if preview else None
-        if preview_source is not None:
-            # Restore the frame under the playhead before checking the rest.
-            sources = {preview_source: sources[preview_source], **sources}
         self._pending_media_checks = set(sources)
         if preview_source is None:
             self._seek_global(project.current_time)
@@ -2795,22 +2814,48 @@ class MainWindow(HistoryMixin, ExportWorkflowMixin, SamWorkflowMixin, QMainWindo
         timer = self._startup_media_timer = QTimer(self)
         checked = {}
 
+        def probe(source: tuple[str, str]) -> None:
+            clip = sources[source]
+            signature = (-1, -1)
+            try:
+                signature = MediaImportWorker._file_signature(Path(clip.path))
+                result = check(clip)
+            except Exception:  # noqa: BLE001 - report a failed probe as unavailable media
+                result = "file could not be checked"
+            results.put((source, signature, result))
+
         def scan() -> None:
             # The first OpenCV load competes with the window for the system
             # loader, so let a newly shown window paint before starting it.
             if "cv2" not in sys.modules and cancel.wait(0.15):
                 return
             with diagnostics.timed("startup_media_check", sources=len(sources)):
-                for source, clip in sources.items():
-                    if cancel.is_set():
-                        return
-                    signature = (-1, -1)
-                    try:
-                        signature = MediaImportWorker._file_signature(Path(clip.path))
-                        probe = check(clip)
-                    except Exception:  # noqa: BLE001 - report a failed probe as unavailable media
-                        probe = "file could not be checked"
-                    results.put((source, signature, probe))
+                if preview_source is not None and not cancel.is_set():
+                    probe(preview_source)
+                if cancel.is_set():
+                    return
+                # Limit simultaneous decoder opens. Keep the preview first and
+                # use daemon threads so an offline drive cannot hold up quit.
+                pending = SimpleQueue()
+                for source in sources:
+                    if source != preview_source:
+                        pending.put(source)
+
+                def drain() -> None:
+                    while not cancel.is_set():
+                        try:
+                            source = pending.get_nowait()
+                        except Empty:
+                            return
+                        probe(source)
+
+                workers = [threading.Thread(target=drain, daemon=True)
+                           for _ in range(1, min(3, pending.qsize()))]
+                for worker in workers:
+                    worker.start()
+                drain()
+                for worker in workers:
+                    worker.join()
 
         def poll() -> None:
             if cancel.is_set() or self.store is not store:
